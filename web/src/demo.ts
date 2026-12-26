@@ -4,6 +4,7 @@ import type {
   AutomationInfo,
   AutomationWrite,
   BridgeEvent,
+  ChatAttachment,
   ChatMessage,
   HealthReport,
   ModelInfo,
@@ -391,6 +392,15 @@ export class DemoEngine {
     return [...this.sessions].sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
+  renameSession(id: string, title: string) {
+    this.sessions = this.sessions.map((session) => (session.id === id ? { ...session, title, updatedAt: Date.now() } : session));
+  }
+
+  deleteSession(id: string) {
+    this.sessions = this.sessions.filter((session) => session.id !== id);
+    this.messages.delete(id);
+  }
+
   createSession(input: { directory: string; title?: string; mode: AgentMode; model?: SessionInfo["model"] }) {
     const session: SessionInfo = {
       id: `demo_${Math.random().toString(36).slice(2, 8)}`,
@@ -427,7 +437,7 @@ export class DemoEngine {
     mode: AgentMode,
     emit: (event: BridgeEvent) => void,
     selectedModel?: ModelRef,
-    options: { interrupt?: boolean } = {},
+    options: { interrupt?: boolean; attachments?: ChatAttachment[] } = {},
   ): Promise<void> {
     const turnId = ++this.turnSeq;
     this.abort?.abort();
@@ -443,13 +453,14 @@ export class DemoEngine {
     const previousRoute = [...(this.messages.get(sessionID) ?? [])]
       .reverse()
       .find((message) => message.routed)?.routed;
+    const needsVision = Boolean(options.attachments?.some((item) => item.kind === "image" || item.kind === "pdf"));
     const routed: RoutedModel | undefined = auto
-      ? options.interrupt && previousRoute
+      ? options.interrupt && previousRoute && !needsVision
         ? {
             ...previousRoute,
             reason: `Keeping the already-loaded session model ${previousRoute.id} for course correction so unified RAM stays unchanged.`,
           }
-        : chooseDemoAutoModel(text, mode, this.models, this.health())
+        : chooseDemoAutoModel(text, mode, this.models, this.health(), needsVision)
       : undefined;
     if (routed) {
       emit({
@@ -468,6 +479,7 @@ export class DemoEngine {
       role: "user",
       text,
       createdAt: Date.now(),
+      attachments: options.attachments,
     };
     this.push(sessionID, user);
     session.status = "running";

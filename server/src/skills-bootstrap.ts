@@ -12,6 +12,7 @@ export const STARTER_SKILL_IDS = [
   "skill-builder",
   "self-improve-and-revert",
   "dgx-system-ops",
+  "pdf-image-ocr",
 ] as const;
 
 export const STARTER_MANIFEST_NAME = ".spark-starter-manifest.json";

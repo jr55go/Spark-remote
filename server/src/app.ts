@@ -24,8 +24,30 @@ import {
   wrapPromptWithMediaContext,
   type MediaProbe,
 } from "./media-capabilities.js";
-import { annotateModelsWithToolSupport, modelSupportsTools } from "./ollama-capabilities.js";
-import { allowedMediaRoots, contentTypeFor, resolveSafeMediaPath } from "./media-files.js";
+import {
+  annotateModelsWithToolSupport,
+  looksLikeVisionModel,
+  modelSupportsTools,
+  modelSupportsVision,
+} from "./ollama-capabilities.js";
+import { allowedMediaRoots, contentTypeFor, resolveSafeFilePath, resolveSafeMediaPath } from "./media-files.js";
+import {
+  attachmentsForClient,
+  attachmentsNeedVision,
+  buildAttachmentContext,
+  prepareAttachments,
+  stripAttachmentContext,
+  toOpenCodeFiles,
+  wrapPromptWithAttachments,
+} from "./attachments.js";
+import {
+  listUploads,
+  MAX_ATTACHMENTS_PER_PROMPT,
+  publicUpload,
+  readUpload,
+  saveUpload,
+} from "./uploads.js";
+import type { ExtractRuntime } from "./extract.js";
 import {
   chooseAutoModel,
   isAutoModel,
@@ -80,6 +102,7 @@ export interface AppDeps {
   modelSync?: ModelSyncRuntime;
   autoInstallSkills?: boolean;
   starterSkillsDir?: string;
+  extractRuntime?: ExtractRuntime;
 }
 
 export function createApp(deps: AppDeps) {
@@ -134,7 +157,13 @@ export function createApp(deps: AppDeps) {
       credentials: false,
     }),
   );
-  app.use(express.json({ limit: "1mb" }));
+  app.use((req, res, next) => {
+    if (req.method === "POST" && /\/api\/sessions\/[^/]+\/uploads$/.test(req.path)) {
+      next();
+      return;
+    }
+    express.json({ limit: "1mb" })(req, res, next);
+  });
 
   const api = express.Router();
   api.use(requireAuth(config));
@@ -219,6 +248,64 @@ export function createApp(deps: AppDeps) {
       res.setHeader("Cache-Control", "private, max-age=60");
       res.setHeader("X-Content-Type-Options", "nosniff");
       fs.createReadStream(filePath).pipe(res);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/files", (req, res, next) => {
+    try {
+      const requested = queryString(req.query.path);
+      if (!requested) {
+        res.status(400).json({ error: "invalid", message: "path is required" });
+        return;
+      }
+      const filePath = resolveSafeFilePath(requested, allowedMediaRoots(config));
+      const download = queryString(req.query.download) === "1";
+      res.setHeader("Content-Type", contentTypeFor(filePath));
+      res.setHeader("Cache-Control", "private, max-age=60");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader(
+        "Content-Disposition",
+        `${download ? "attachment" : "inline"}; filename="${path.basename(filePath).replace(/"/g, "")}"`,
+      );
+      fs.createReadStream(filePath).pipe(res);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/sessions/:id/uploads", express.raw({ type: () => true, limit: "25mb" }), (req, res, next) => {
+    try {
+      const filename = queryString(req.query.filename) ?? queryString(req.header("x-filename")) ?? "upload.bin";
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
+      const saved = saveUpload(config, req.params.id, {
+        name: decodeURIComponent(filename),
+        mime: req.header("content-type") ?? undefined,
+        bytes,
+      });
+      res.status(201).json({ upload: publicUpload(saved) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/sessions/:id/uploads", (req, res, next) => {
+    try {
+      res.json({ uploads: listUploads(config, req.params.id).map(publicUpload) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/sessions/:id/uploads/:uploadId", (req, res, next) => {
+    try {
+      const upload = readUpload(config, req.params.id, req.params.uploadId);
+      res.setHeader("Content-Type", upload.mime || contentTypeFor(upload.path));
+      res.setHeader("Cache-Control", "private, max-age=60");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Disposition", `inline; filename="${upload.name.replace(/"/g, "")}"`);
+      fs.createReadStream(upload.path).pipe(res);
     } catch (error) {
       next(error);
     }
@@ -327,7 +414,9 @@ export function createApp(deps: AppDeps) {
         query: { order: "asc", limit: "200" },
       });
       const messages = normalizeMessages(unwrapData(payload)).map((message) =>
-        message.role === "user" ? { ...message, text: stripMediaContext(message.text) } : message,
+        message.role === "user"
+          ? { ...message, text: stripMediaContext(stripAttachmentContext(message.text)) }
+          : message,
       );
       res.json({ messages });
     } catch (error) {
@@ -338,8 +427,15 @@ export function createApp(deps: AppDeps) {
   api.post("/sessions/:id/prompt", async (req, res, next) => {
     try {
       const text = String(req.body?.text ?? "").trim();
-      if (!text) {
+      const attachmentIds = Array.isArray(req.body?.attachmentIds)
+        ? req.body.attachmentIds.map((item: unknown) => String(item)).filter(Boolean)
+        : [];
+      if (!text && !attachmentIds.length) {
         res.status(400).json({ error: "invalid", message: "text is required" });
+        return;
+      }
+      if (attachmentIds.length > MAX_ATTACHMENTS_PER_PROMPT) {
+        res.status(400).json({ error: "invalid", message: `Attach at most ${MAX_ATTACHMENTS_PER_PROMPT} files.` });
         return;
       }
       const sessionID = encodeURIComponent(req.params.id);
@@ -348,18 +444,23 @@ export function createApp(deps: AppDeps) {
       let routed: AutoModelChoice | undefined;
       let model = req.body?.model;
       const session = normalizeSession(unwrapData(await client.request("GET", `/api/session/${sessionID}`)));
+      const prepared = attachmentIds.length
+        ? prepareAttachments(config, req.params.id, attachmentIds, deps.extractRuntime)
+        : [];
+      const needsVision = attachmentsNeedVision(prepared);
       if (isAutoModel(model, req.body?.autoModel)) {
         const sticky = interrupt
           ? await reuseSessionModelForInterrupt(deps, config, client, session)
           : undefined;
-        if (sticky) {
+        if (sticky && !needsVision) {
           routed = sticky;
           model = sticky.model;
         } else {
           routed = await resolveAutoModel(deps, config, client, {
-            text,
+            text: text || "Please look at the attached file(s).",
             mode: mode ?? "build",
             directory: session.directory,
+            needsVision,
           });
           model = routed.model;
         }
@@ -390,16 +491,22 @@ export function createApp(deps: AppDeps) {
           await client.request("POST", `/api/session/${sessionID}/agent`, { body: { agent } });
         }
       }
-      const forwarded = await maybeWrapRuntimePrompt(deps, config, text);
+      const userText = text || "Please look at the attached file(s).";
+      const runtimeWrapped = await maybeWrapRuntimePrompt(deps, config, userText);
+      const visionModels = await listVisionModels(deps, config, client, session.directory).catch(() => []);
+      const selectedVision =
+        model?.id && (modelSupportsVision(model) || looksLikeVisionModel(model) || visionModels.some((item) => item.id === model.id));
+      const attachmentNote = buildAttachmentContext(prepared, {
+        visionModel: selectedVision ? String(model.id) : visionModels[0]?.id,
+        missingVision: needsVision && !visionModels.length && !selectedVision,
+      });
+      const forwarded = wrapPromptWithAttachments(runtimeWrapped, attachmentNote);
+      const files = toOpenCodeFiles(prepared);
       const promptAbort = new AbortController();
       sessionPromptAborts.set(req.params.id, promptAbort);
       let payload: unknown;
       try {
-        payload = await client.request("POST", `/api/session/${sessionID}/prompt`, {
-          body: interrupt ? { text: forwarded, delivery: "steer" } : { text: forwarded },
-          timeoutMs: 60000,
-          signal: promptAbort.signal,
-        });
+        payload = await promptOpenCode(client, sessionID, forwarded, files, promptAbort.signal, interrupt);
       } catch (error) {
         if (promptAbort.signal.aborted) {
           res.json({ ok: true, aborted: true });
@@ -425,6 +532,7 @@ export function createApp(deps: AppDeps) {
               },
             }
           : {}),
+        ...(prepared.length ? { attachments: attachmentsForClient(prepared) } : {}),
       });
     } catch (error) {
       next(error);
@@ -765,7 +873,7 @@ async function resolveAutoModel(
   deps: AppDeps,
   config: BridgeConfig,
   client: OpenCodeClient,
-  input: { text: string; mode: AgentMode; directory?: string },
+  input: { text: string; mode: AgentMode; directory?: string; needsVision?: boolean },
 ): Promise<AutoModelChoice> {
   const context = deps.autoRouteContext
     ? await deps.autoRouteContext()
@@ -777,7 +885,45 @@ async function resolveAutoModel(
     availableBytes: context.availableBytes,
     loaded: context.loaded,
     tags: context.tags,
+    needsVision: input.needsVision,
   });
+}
+
+async function listVisionModels(
+  deps: AppDeps,
+  config: BridgeConfig,
+  client: OpenCodeClient,
+  directory?: string,
+) {
+  const context = deps.autoRouteContext
+    ? await deps.autoRouteContext()
+    : await loadLiveAutoRouteContext(config, client, directory);
+  return context.models.filter((model) => modelSupportsVision(model) || looksLikeVisionModel(model));
+}
+
+async function promptOpenCode(
+  client: OpenCodeClient,
+  sessionID: string,
+  text: string,
+  files: Array<{ uri: string; name: string; description?: string }>,
+  signal: AbortSignal,
+  steer = false,
+) {
+  const delivery = steer ? { delivery: "steer" } : {};
+  try {
+    return await client.request("POST", `/api/session/${sessionID}/prompt`, {
+      body: files.length ? { text, files, ...delivery } : { text, ...delivery },
+      timeoutMs: 60000,
+      signal,
+    });
+  } catch (error) {
+    if (!files.length || signal.aborted) throw error;
+    return await client.request("POST", `/api/session/${sessionID}/prompt`, {
+      body: { text, ...delivery },
+      timeoutMs: 60000,
+      signal,
+    });
+  }
 }
 
 async function maybeWrapRuntimePrompt(deps: AppDeps, config: BridgeConfig, text: string): Promise<string> {

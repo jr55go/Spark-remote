@@ -24,6 +24,7 @@ export async function startMockOpenCode(options: { automations?: boolean; hangPr
   const commands: string[] = [];
   const prompts: string[] = [];
   const promptBodies: Array<Record<string, unknown>> = [];
+  const promptFiles: unknown[] = [];
   const modelUpdates: Array<Record<string, unknown>> = [];
   const calls: Array<{ method: string; path: string }> = [];
   const interrupts: string[] = [];
@@ -154,6 +155,19 @@ export async function startMockOpenCode(options: { automations?: boolean; hangPr
       });
       return;
     }
+    if (req.method === "PATCH" && url.pathname === "/api/session/ses_test") {
+      const body = await readBody(req);
+      const session = sessions.get("ses_test");
+      if (session && typeof body.title === "string") session.title = body.title;
+      json(res, 200, { data: session ?? {} });
+      return;
+    }
+    if (req.method === "DELETE" && url.pathname === "/api/session/ses_test") {
+      sessions.delete("ses_test");
+      res.writeHead(204);
+      res.end();
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/api/session/ses_test/message") {
       json(res, 200, {
         data: [
@@ -184,6 +198,7 @@ export async function startMockOpenCode(options: { automations?: boolean; hangPr
       const body = await readBody(req);
       prompts.push(String(body.text ?? ""));
       promptBodies.push(body);
+      promptFiles.push(body.files ?? []);
       running = true;
       if (options.hangPrompt && prompts.length === 1) {
         await new Promise<void>((resolve) => {
@@ -316,6 +331,7 @@ export async function startMockOpenCode(options: { automations?: boolean; hangPr
     commands,
     prompts,
     promptBodies,
+    promptFiles,
     modelUpdates,
     calls,
     interrupts,
@@ -338,6 +354,7 @@ export async function startBridge(
     modelSync?: import("../app.js").ModelSyncRuntime;
     autoInstallSkills?: boolean;
     starterSkillsDir?: string;
+    extractRuntime?: import("../extract.js").ExtractRuntime;
   } = {},
 ) {
   const homeDir = extra.homeDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "spark-home-"));

@@ -36,7 +36,7 @@ function walkFiles(root: string): string[] {
 }
 
 describe("starter skill pack", () => {
-  it("ships all 7 starter skills with valid frontmatter", () => {
+  it("ships all starter skills with valid frontmatter", () => {
     const folders = fs
       .readdirSync(packDir, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
@@ -65,6 +65,7 @@ describe("starter skill pack", () => {
     }
     expect(fs.existsSync(path.join(packDir, "web-search", "search.py"))).toBe(true);
     expect(fs.existsSync(path.join(packDir, "dgx-system-ops", "diagnose.sh"))).toBe(true);
+    expect(fs.existsSync(path.join(packDir, "pdf-image-ocr", "ocr.py"))).toBe(true);
     expect(fs.existsSync(path.join(repoRoot, "scripts", "setup-searxng.sh"))).toBe(true);
   });
 
@@ -125,6 +126,8 @@ describe("starter skill pack", () => {
     expect(appSource).toContain('api.get("/models"');
     expect(appSource).toContain('api.post("/models/sync"');
     expect(appSource).toContain('api.get("/media"');
+    expect(appSource).toContain("/uploads");
+    expect(documented).toContain("pdf-image-ocr/ocr.py");
     for (const route of BRIDGE_ROUTES) {
       expect(route.path.startsWith("/api/")).toBe(true);
     }

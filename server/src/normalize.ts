@@ -1,3 +1,4 @@
+import { parseAttachmentContext, stripAttachmentContext } from "./attachments.js";
 import type {
   AgentInfo,
   BridgeEvent,
@@ -175,11 +176,19 @@ export function normalizeMessages(raw: unknown): ChatMessage[] {
     const type = String(message.type ?? "");
     const time = asRecord(message.time);
     if (type === "user") {
+      const rawText = String(message.text ?? "");
       messages.push({
         id: String(message.id ?? cryptoRandom()),
         role: "user",
-        text: String(message.text ?? ""),
+        text: stripAttachmentContext(rawText),
         createdAt: Number(time.created ?? Date.now()),
+        attachments: parseAttachmentContext(rawText).map((item) => ({
+          name: item.name,
+          path: item.path,
+          mime: item.mime,
+          kind: item.kind,
+          size: item.size,
+        })),
       });
       continue;
     }

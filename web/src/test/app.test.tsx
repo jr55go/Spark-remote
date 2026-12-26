@@ -632,6 +632,60 @@ describe("Spark Remote UI", () => {
     expect(preview).toHaveAttribute("src", expect.stringContaining("/api/media?path="));
     expect(preview.getAttribute("src")).toContain(encodeURIComponent("/tmp/opencode/dog_image.png"));
   });
+
+  it("shows starter chips, attachment controls, and session search", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByPlaceholderText("Message the agent");
+    expect(screen.getByRole("button", { name: "Analyze a PDF or image" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Research the web" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Add attachment")).toBeInTheDocument();
+    expect(screen.getByLabelText("Start voice input")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Analyze a PDF or image" }));
+    expect(screen.getByPlaceholderText("Message the agent")).toHaveValue(
+      "Analyze the attached PDF or image and summarize what it contains.",
+    );
+    expect(screen.getByRole("button", { name: "Photo library" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Search sessions")).toBeInTheDocument();
+  });
+
+  it("previews a chosen file and can send it without extra text", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByPlaceholderText("Message the agent");
+    const file = new File(["hello from csv"], "notes.csv", { type: "text/csv" });
+    const input = document.querySelector('input[accept*=".pdf"]') as HTMLInputElement;
+    await user.upload(input, file);
+    expect(await screen.findByText("notes.csv")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText("notes.csv")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/Thinking… \d+s/)).not.toBeInTheDocument(), { timeout: 8000 });
+    expect(screen.getAllByRole("button", { name: "Copy" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThan(0);
+  });
+
+  it("copies an assistant message and renders a downloadable artifact card", async () => {
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    stubLiveBridge({
+      messages: [
+        {
+          id: "msg_file",
+          role: "assistant",
+          text: "Saved the report to /tmp/opencode/report.pdf",
+          createdAt: 2,
+          parts: [{ type: "text", text: "Saved the report to /tmp/opencode/report.pdf\n\n```ts\nconst x = 1;\n```" }],
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
+    expect(await screen.findByText("report.pdf")).toBeInTheDocument();
+    const copyButtons = screen.getAllByRole("button", { name: "Copy" });
+    await user.click(copyButtons[copyButtons.length - 1]!);
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+  });
 });
 
 function jsonResponse(body: unknown, status = 200) {
@@ -694,9 +748,13 @@ function stubLiveBridge(options: { messages: unknown[]; calls?: Array<{ url: str
           },
         });
       }
+      if (url.includes("/uploads") && method === "POST") {
+        return jsonResponse({ upload: { id: "upl_1", name: "notes.csv", path: "/tmp/notes.csv", kind: "text", size: 12 } }, 201);
+      }
       if ((url.includes("/abort") || url.includes("/interrupt")) && method === "POST") {
         return jsonResponse({ ok: true, aborted: true });
       }
+      if (method === "PATCH" || method === "DELETE") return jsonResponse({ ok: true });
       throw new Error(`unexpected ${method} ${url}`);
     }),
   );

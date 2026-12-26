@@ -1,6 +1,7 @@
 import type {
   AutomationInfo,
   AutomationWrite,
+  ChatAttachment,
   ChatMessage,
   FolderListing,
   HealthReport,
@@ -82,9 +83,14 @@ export const api = {
   prompt: (
     settings: SettingsState,
     id: string,
-    body: { text: string; mode: "plan" | "build"; model?: ModelRef; interrupt?: boolean },
+    body: { text: string; mode: "plan" | "build"; model?: ModelRef; interrupt?: boolean; attachmentIds?: string[] },
   ) =>
-    request<{ ok: true; aborted?: boolean; routed?: { providerID: string; id: string; category: string; reason: string } }>(
+    request<{
+      ok: true;
+      aborted?: boolean;
+      routed?: { providerID: string; id: string; category: string; reason: string };
+      attachments?: ChatAttachment[];
+    }>(
       settings,
       `/api/sessions/${id}/prompt`,
       {
@@ -175,4 +181,48 @@ export const api = {
     if (settings.token) url.searchParams.set("token", settings.token);
     return url.toString();
   },
+  fileUrl: (settings: SettingsState, absPath: string, download = false) => {
+    const url = new URL(`${apiBase(settings) || window.location.origin}/api/files`, window.location.origin);
+    url.searchParams.set("path", absPath);
+    if (download) url.searchParams.set("download", "1");
+    if (settings.token) url.searchParams.set("token", settings.token);
+    return url.toString();
+  },
+  uploadUrl: (settings: SettingsState, sessionId: string, uploadId: string) => {
+    const url = new URL(
+      `${apiBase(settings) || window.location.origin}/api/sessions/${sessionId}/uploads/${uploadId}`,
+      window.location.origin,
+    );
+    if (settings.token) url.searchParams.set("token", settings.token);
+    return url.toString();
+  },
+  upload: async (settings: SettingsState, sessionId: string, file: File) => {
+    const url = `${apiBase(settings)}/api/sessions/${sessionId}/uploads?filename=${encodeURIComponent(file.name)}`;
+    const headers: Record<string, string> = {
+      accept: "application/json",
+      "content-type": file.type || "application/octet-stream",
+      "x-filename": encodeURIComponent(file.name),
+    };
+    if (settings.token) headers.authorization = `Bearer ${settings.token}`;
+    const response = await fetch(url, { method: "POST", headers, body: file });
+    const text = await response.text();
+    const json = text ? safeJson(text) : undefined;
+    if (!response.ok) {
+      const message =
+        json && typeof json === "object" && "message" in json
+          ? String((json as { message: unknown }).message)
+          : `Upload failed (${response.status})`;
+      throw new ApiError(message, response.status);
+    }
+    return json as { upload: ChatAttachment & { id: string; path: string } };
+  },
+  renameSession: (settings: SettingsState, id: string, title: string) =>
+    request<{ ok: true }>(settings, `/api/sessions/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    }),
+  deleteSession: (settings: SettingsState, id: string) =>
+    request<{ ok: true }>(settings, `/api/sessions/${id}`, { method: "DELETE" }),
+  sessionUploads: (settings: SettingsState, id: string) =>
+    request<{ uploads: ChatAttachment[] }>(settings, `/api/sessions/${id}/uploads`),
 };

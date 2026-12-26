@@ -37,6 +37,8 @@ python3 ~/.config/opencode/skills/web-search/search.py --fetch <url>
 
 ## Use what is already on this Spark
 
+When the user attaches a PDF, photo, or screenshot, read the injected extracted text and local file paths first. For scanned PDFs or extra pages, use the `pdf-image-ocr` skill.
+
 Before saying you can't do something, check `~/.config/opencode/skills/` first and use a matching skill.
 
 Before inventing a new approach, check what is already installed and use it:

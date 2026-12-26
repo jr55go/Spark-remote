@@ -20,6 +20,9 @@ describe("ollama capabilities", () => {
     expect(parseOllamaShow("deepseek-r1:32b", { capabilities: ["completion", "thinking"] })).toMatchObject({
       supportsTools: false,
     });
+    expect(parseOllamaShow("gemma4:31b", { capabilities: ["completion", "vision"] })).toMatchObject({
+      supportsVision: true,
+    });
   });
 
   it("treats unknown deepseek-r1 as unable to call tools", () => {

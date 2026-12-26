@@ -144,6 +144,7 @@ describe("markdown", () => {
     const html = renderMarkdown("Hello **spark**\n\n```ts\nconst x = 1\n```\n<script>alert(1)</script>");
     expect(html).toContain("<strong>spark</strong>");
     expect(html).toContain("<code");
+    expect(html).toContain("code-copy");
     expect(html).not.toContain("<script>");
   });
 });
