@@ -31,7 +31,7 @@ OpenCode 2 discovers local runtimes automatically:
 - Ollama: `http://127.0.0.1:11434`
 - vLLM: `http://127.0.0.1:8000/v1`
 
-You can also pin them in `~/.config/opencode/opencode.json`. An example is in [`deploy/opencode.json.example`](deploy/opencode.json.example).
+You can also pin them in `~/.config/opencode/opencode.json` using the OpenAI-compatible `provider` schema (`npm`, `options.baseURL`, and a `models` map). An example is in [`deploy/opencode.json.example`](deploy/opencode.json.example). `scripts/setup-dgx-spark.sh` fills that map from `http://127.0.0.1:11434/api/tags` when it creates the file.
 
 ```bash
 ollama pull qwen3-coder

@@ -100,9 +100,70 @@ else
   fi
 fi
 
-if [[ ! -f "${HOME}/.config/opencode/opencode.json" && ! -f "${HOME}/.config/opencode/opencode.jsonc" ]]; then
-  echo "==> Installing example OpenCode config for local Ollama/vLLM"
-  cp "${ROOT}/deploy/opencode.json.example" "${HOME}/.config/opencode/opencode.json"
+write_opencode_config() {
+  local dest="$1"
+  local tags_json=""
+  if need_cmd curl; then
+    tags_json="$(curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags || true)"
+  fi
+  OPENCODE_TAGS_JSON="${tags_json}" python3 - "${dest}" "${ROOT}/deploy/opencode.json.example" <<'PY'
+import json
+import os
+import sys
+
+dest, example_path = sys.argv[1], sys.argv[2]
+with open(example_path, encoding="utf-8") as handle:
+    config = json.load(handle)
+
+models = []
+raw = os.environ.get("OPENCODE_TAGS_JSON", "").strip()
+if raw:
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        payload = {}
+    for item in payload.get("models") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("model") or "").strip()
+        if name and name not in models:
+            models.append(name)
+
+ollama = config.setdefault("provider", {}).setdefault("ollama", {})
+ollama["npm"] = "@ai-sdk/openai-compatible"
+ollama["name"] = ollama.get("name") or "Ollama"
+ollama["options"] = {"baseURL": "http://127.0.0.1:11434/v1"}
+if models:
+    ollama["models"] = {name: {"name": name} for name in models}
+    config["model"] = f"ollama/{models[0]}"
+else:
+    ollama.setdefault("models", {"qwen3-coder": {"name": "qwen3-coder"}})
+    config.setdefault("model", "ollama/qwen3-coder")
+
+with open(dest, "w", encoding="utf-8") as handle:
+    json.dump(config, handle, indent=2)
+    handle.write("\n")
+print(f"Wrote {dest} with {len(models) or len(ollama.get('models') or {})} Ollama model(s).")
+PY
+}
+
+OPENCODE_JSON="${HOME}/.config/opencode/opencode.json"
+OPENCODE_JSONC="${HOME}/.config/opencode/opencode.jsonc"
+if [[ ! -f "${OPENCODE_JSON}" && ! -f "${OPENCODE_JSONC}" ]]; then
+  echo "==> Writing OpenCode config from installed Ollama models"
+  if need_cmd python3; then
+    write_opencode_config "${OPENCODE_JSON}"
+  else
+    echo "python3 is missing; installing the example OpenCode config."
+    cp "${ROOT}/deploy/opencode.json.example" "${OPENCODE_JSON}"
+  fi
+elif [[ -f "${OPENCODE_JSON}" ]] && grep -q '"providers"' "${OPENCODE_JSON}" && ! grep -q '"npm"' "${OPENCODE_JSON}"; then
+  echo "==> Replacing inert OpenCode providers/settings config with the working provider schema"
+  if need_cmd python3; then
+    write_opencode_config "${OPENCODE_JSON}"
+  else
+    cp "${ROOT}/deploy/opencode.json.example" "${OPENCODE_JSON}"
+  fi
 fi
 
 echo "==> Installing systemd user units"
