@@ -57,6 +57,37 @@ describe("prompt interrupt and abort", () => {
     expect(abortAt).toBe(-1);
   });
 
+  it("accepts repeated steers on the same active session without aborting", async () => {
+    const opencode = await startMockOpenCode();
+    const bridge = await startBridge(opencode.url);
+    closers.push(opencode.close, bridge.close);
+    await createSession(bridge.url);
+
+    await fetch(`${bridge.url}/api/sessions/ses_test/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "start a long job", mode: "build" }),
+    });
+
+    for (const text of ["write tests first", "and keep the public API stable"]) {
+      const steered = await fetch(`${bridge.url}/api/sessions/ses_test/prompt`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text, mode: "build", interrupt: true }),
+      }).then((res) => res.json());
+      expect(steered.ok).toBe(true);
+      expect(opencode.promptBodies.at(-1)).toMatchObject({ text, delivery: "steer" });
+      expect(opencode.isRunning()).toBe(true);
+    }
+
+    expect(opencode.prompts).toEqual([
+      "start a long job",
+      "write tests first",
+      "and keep the public API stable",
+    ]);
+    expect(opencode.interrupts).toEqual([]);
+  });
+
   it("keeps Auto routing sticky to the session model on interrupt", async () => {
     const opencode = await startMockOpenCode();
     const bridge = await startBridge(

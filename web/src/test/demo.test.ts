@@ -55,6 +55,49 @@ describe("demo engine", () => {
     expect(routed.at(-1)?.id).toBe(routed[0]?.id);
   });
 
+  it("accepts a second demo steer while the course-corrected turn is still running", async () => {
+    const engine = new DemoEngine();
+    const events: BridgeEvent[] = [];
+    const first = engine.runTurn("demo_spark", "Add a health check", "build", (event) => events.push(event));
+    const started = Date.now();
+    while (!events.some((event) => event.type === "session.status" && event.status === "running") && Date.now() - started < 4000) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const second = engine.runTurn(
+      "demo_spark",
+      "write tests first",
+      "build",
+      (event) => events.push(event),
+      undefined,
+      { interrupt: true },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const third = engine.runTurn(
+      "demo_spark",
+      "and keep the public API stable",
+      "build",
+      (event) => events.push(event),
+      undefined,
+      { interrupt: true },
+    );
+    const approvalStarted = Date.now();
+    while (!events.some((event) => event.type === "permission.asked") && Date.now() - approvalStarted < 8000) {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    const asked = [...events].reverse().find((event) => event.type === "permission.asked");
+    expect(asked).toBeTruthy();
+    if (asked && asked.type === "permission.asked") {
+      engine.reply(asked.permission.id, "once");
+    }
+    await first;
+    await second;
+    await third;
+    const texts = engine.getMessages("demo_spark").map((message) => message.text);
+    expect(texts).toContain("write tests first");
+    expect(texts).toContain("and keep the public API stable");
+    expect(engine.listSessions()[0]?.status).toBe("completed");
+  }, 12000);
+
   it("skips write tools in plan mode", async () => {
     const engine = new DemoEngine();
     const events: BridgeEvent[] = [];
