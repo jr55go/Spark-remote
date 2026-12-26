@@ -15,11 +15,15 @@
   --radius: 16px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --app-height: 100dvh;
   font-family: "Segoe UI", "SF Pro Text", system-ui, sans-serif;
 }
 
 * { box-sizing: border-box; }
-html, body, #root { height: 100%; overflow: hidden; }
+html, body, #root {
+  height: 100%;
+  min-height: 100%;
+}
 body {
   margin: 0;
   background: var(--bg);
@@ -39,8 +43,8 @@ button {
 }
 
 .app {
-  height: 100dvh;
-  min-height: 100dvh;
+  height: var(--app-height, 100dvh);
+  min-height: 0;
   display: grid;
   grid-template-rows: auto 1fr auto;
   overflow: hidden;
@@ -135,6 +139,7 @@ button {
   min-height: 0;
   min-width: 0;
   overflow: auto;
+  -webkit-overflow-scrolling: touch;
   padding: 16px 14px 12px;
   display: flex;
   flex-direction: column;
@@ -303,6 +308,8 @@ button {
   gap: 8px;
   min-width: 0;
   max-width: 100%;
+  position: relative;
+  z-index: 3;
 }
 
 .composer textarea {
@@ -314,6 +321,12 @@ button {
   border: 1px solid var(--line);
   background: var(--bg-elev);
   padding: 12px;
+  font-size: 16px;
+  -webkit-user-select: text;
+  user-select: text;
+  touch-action: manipulation;
+  -webkit-appearance: none;
+  appearance: none;
 }
 
 .steer-hint {

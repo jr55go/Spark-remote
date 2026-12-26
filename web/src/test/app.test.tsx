@@ -1,7 +1,7 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import App from "../App";
+import App, { ThinkingBubble } from "../App";
 import { FakeEventSource } from "./setup";
 
 describe("Spark Remote UI", () => {
@@ -419,6 +419,129 @@ describe("Spark Remote UI", () => {
     });
     expect(screen.queryByText(/Thinking…/)).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText("Message the agent")).toBeEnabled();
+  });
+
+  it("scrolls only the messages container and never calls scrollIntoView", async () => {
+    const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByPlaceholderText("Message the agent");
+    const pane = document.querySelector(".messages") as HTMLDivElement;
+    let top = 0;
+    Object.defineProperty(pane, "scrollHeight", { configurable: true, get: () => 640 });
+    Object.defineProperty(pane, "clientHeight", { configurable: true, get: () => 200 });
+    Object.defineProperty(pane, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = value;
+      },
+    });
+
+    await user.type(screen.getByPlaceholderText("Message the agent"), "hi");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(top).toBe(640));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    scrollIntoView.mockRestore();
+  });
+
+  it("does not auto-scroll the messages pane after the user has scrolled up", async () => {
+    stubLiveBridge({
+      messages: [
+        {
+          id: "msg_old",
+          role: "assistant",
+          text: "Earlier reply",
+          createdAt: 2,
+          parts: [{ type: "text", text: "Earlier reply" }],
+        },
+      ],
+    });
+    render(<App />);
+    expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
+    expect(await screen.findByText("Earlier reply")).toBeInTheDocument();
+    const pane = document.querySelector(".messages") as HTMLDivElement;
+    let top = 0;
+    Object.defineProperty(pane, "scrollHeight", { configurable: true, get: () => 640 });
+    Object.defineProperty(pane, "clientHeight", { configurable: true, get: () => 200 });
+    Object.defineProperty(pane, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = value;
+      },
+    });
+    pane.scrollTop = 0;
+    pane.dispatchEvent(new Event("scroll"));
+
+    await act(async () => {
+      FakeEventSource.instances.at(-1)?.emit({
+        type: "text.delta",
+        sessionID: "ses_live",
+        messageID: "msg_old",
+        delta: " more",
+      });
+    });
+    expect(await screen.findByText("Earlier reply more")).toBeInTheDocument();
+    expect(top).toBe(0);
+  });
+
+  it("keeps the composer textarea focusable and interactive when idle and while Running", async () => {
+    const user = userEvent.setup();
+    stubLiveBridge({ messages: [] });
+    render(<App />);
+    expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
+
+    const idle = screen.getByPlaceholderText("Message the agent") as HTMLTextAreaElement;
+    expect(idle).toBeEnabled();
+    expect(idle).toHaveAttribute("inputmode", "text");
+    expect(idle).toHaveAttribute("enterkeyhint", "send");
+    expect(idle).toHaveAttribute("autocomplete", "off");
+    await user.click(idle);
+    expect(idle).toHaveFocus();
+    await user.type(idle, "hello");
+    expect(idle).toHaveValue("hello");
+
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await act(async () => {
+      FakeEventSource.instances.at(-1)?.emit({
+        type: "session.status",
+        sessionID: "ses_live",
+        status: "running",
+      });
+    });
+
+    const running = screen.getByPlaceholderText("Course-correct or add instructions...") as HTMLTextAreaElement;
+    expect(running).toBeEnabled();
+    expect(running).not.toHaveAttribute("readonly");
+    await user.click(running);
+    expect(running).toHaveFocus();
+    await user.type(running, "keep typing");
+    expect(running).toHaveValue("keep typing");
+    expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
+  });
+
+  it("focuses the composer textarea when its container is tapped", async () => {
+    render(<App />);
+    const textarea = await screen.findByPlaceholderText("Message the agent");
+    const composer = document.querySelector(".composer") as HTMLFormElement;
+    fireEvent.pointerDown(composer);
+    expect(textarea).toHaveFocus();
+  });
+
+  it("updates ThinkingBubble elapsed time on its own", async () => {
+    vi.useFakeTimers();
+    const startedAt = Date.now();
+    render(<ThinkingBubble startedAt={startedAt} />);
+    expect(screen.getByText("Thinking… 0s")).toBeInTheDocument();
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByText("Thinking… 1s")).toBeInTheDocument();
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(screen.getByText("Thinking… 3s")).toBeInTheDocument();
   });
 
   it("renders an inline preview for a local generated image path", async () => {
