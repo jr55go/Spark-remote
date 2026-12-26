@@ -10,5 +10,7 @@ coverage/
 .vite/
 web/dev-dist/
 *.tsbuildinfo
+__pycache__/
+*.pyc
 .idea/
 .vscode/

@@ -27,6 +27,7 @@ Read any skill that looks related before creating a new one.
 
 ```bash
 python3 ~/.config/opencode/skills/web-search/search.py "<task> ubuntu arm64 command line"
+python3 ~/.config/opencode/skills/web-search/search.py --hf "<model name>"
 python3 ~/.config/opencode/skills/web-search/search.py --fetch "<best-url>"
 ```
 

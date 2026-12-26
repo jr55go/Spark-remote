@@ -244,6 +244,14 @@ if [[ -d "${ROOT}/deploy/skills" ]]; then
     dest="${HOME}/.config/opencode/skills/${skill_name}"
     if [[ ! -d "${dest}" ]]; then
       cp -a "${skill_dir}" "${dest}"
+    else
+      # Add missing helper files. The bridge upgrades unmodified starter files on startup.
+      while IFS= read -r rel; do
+        if [[ ! -e "${dest}/${rel}" ]]; then
+          mkdir -p "$(dirname "${dest}/${rel}")"
+          cp -a "${skill_dir}/${rel}" "${dest}/${rel}"
+        fi
+      done < <(cd "${skill_dir}" && find . -type f | sed 's|^\./||')
     fi
     find "${dest}" -type f \( -name '*.py' -o -name '*.sh' \) -exec chmod +x {} +
   done

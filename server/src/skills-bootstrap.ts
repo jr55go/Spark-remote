@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +13,21 @@ export const STARTER_SKILL_IDS = [
   "self-improve-and-revert",
   "dgx-system-ops",
 ] as const;
+
+export const STARTER_MANIFEST_NAME = ".spark-starter-manifest.json";
+
+/** SHA-256 hashes of the starter files shipped in d591678 (v1 pack). */
+export const KNOWN_STOCK_HASHES = new Set([
+  "f4f89fe9839526e5b583e84d15925f0e2c73006a1b4775832273a96c899268ac", // browser-automation/SKILL.md
+  "75be47437b383ab5a07a1f9ceaa95c70a41a2a3e1498b2c647d20cc3853fbfa0", // dgx-system-ops/SKILL.md
+  "2d9ddfe0a9492514f654d04fb2556f01dd96455749d66d5690188cbbe54816ce", // dgx-system-ops/diagnose.sh
+  "9b19edb7b18bc075e517fb3139cc15b3e3a33318f08d745456be722798901d76", // local-media-gen/SKILL.md
+  "5521c68409efe806d85f0da24055b660ddd96b00b4afae7df33c7632977451ee", // model-manager/SKILL.md
+  "11a16ceb654652826fed7ed6a3c88bc36752e944b250115881026e5990a3d9fb", // self-improve-and-revert/SKILL.md
+  "98d596261187dd2a9eb19ffc2de2296fea06c4faa73149149a854d003b2edd5f", // skill-builder/SKILL.md
+  "157df50a5b9205c4d10c0c9f3c41109276d2f512622e6f501f8fe3662880adad", // web-search/SKILL.md
+  "70b28b778bfd964726fb07af783e679dc95ef5bd2d6fd83aa028c69a4f40be4c", // web-search/search.py
+]);
 
 export interface InstallStarterSkillPackOptions {
   sourceDir: string;
@@ -52,6 +68,20 @@ export function resolveSkillsTargetDir(options: { targetDir?: string; homeDir?: 
   return path.join(home, ".config", "opencode", "skills");
 }
 
+export function sha256File(filePath: string): string {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+export function isLegacyV1SearchPy(relativePath: string, content: string): boolean {
+  const normalized = relativePath.replace(/\\/g, "/");
+  return (
+    normalized === "web-search/search.py" &&
+    content.includes("SparkRemote/1.0") &&
+    content.includes("DDG_HTML") &&
+    !content.includes("format=rss")
+  );
+}
+
 export function installStarterSkillPack(options: InstallStarterSkillPackOptions): InstallStarterSkillPackResult {
   const sourceDir = path.resolve(options.sourceDir);
   const targetDir = path.resolve(options.targetDir);
@@ -65,31 +95,65 @@ export function installStarterSkillPack(options: InstallStarterSkillPackOptions)
   }
 
   fs.mkdirSync(targetDir, { recursive: true });
+  const manifest = readManifest(targetDir);
 
   for (const skillId of listSkillFolders(sourceDir)) {
     const from = path.join(sourceDir, skillId);
     const to = path.join(targetDir, skillId);
-    const exists = fs.existsSync(to);
+    const existed = fs.existsSync(to);
+    fs.mkdirSync(to, { recursive: true });
 
-    if (!exists) {
-      copySkillFolder(from, to);
-      markHelpersExecutable(to);
-      installed.push(skillId);
-      continue;
-    }
+    let wrote = false;
+    for (const relative of listRelativeFiles(from)) {
+      const sourcePath = path.join(from, relative);
+      const targetPath = path.join(to, relative);
+      const manifestKey = `${skillId}/${relative}`.replace(/\\/g, "/");
+      const sourceHash = sha256File(sourcePath);
 
-    if (overwrite) {
-      copySkillFolder(from, to);
-      markHelpersExecutable(to);
-      updated.push(skillId);
-      continue;
+      if (!fs.existsSync(targetPath)) {
+        copyFile(sourcePath, targetPath);
+        manifest[manifestKey] = sourceHash;
+        wrote = true;
+        continue;
+      }
+
+      if (shouldReplaceStarterFile(targetPath, manifestKey, sourceHash, manifest, overwrite)) {
+        if (sha256File(targetPath) !== sourceHash) {
+          copyFile(sourcePath, targetPath);
+          wrote = true;
+        }
+        manifest[manifestKey] = sourceHash;
+        continue;
+      }
     }
 
     markHelpersExecutable(to);
-    skipped.push(skillId);
+    if (!existed) installed.push(skillId);
+    else if (wrote) updated.push(skillId);
+    else skipped.push(skillId);
   }
 
+  writeManifest(targetDir, manifest);
   return { sourceDir, targetDir, overwrite, installed, updated, skipped, missingSource: false };
+}
+
+function shouldReplaceStarterFile(
+  targetPath: string,
+  manifestKey: string,
+  sourceHash: string,
+  manifest: Record<string, string>,
+  overwrite: boolean,
+): boolean {
+  if (overwrite) return true;
+  const currentHash = sha256File(targetPath);
+  if (currentHash === sourceHash) return true;
+  if (manifest[manifestKey] && currentHash === manifest[manifestKey]) return true;
+  if (KNOWN_STOCK_HASHES.has(currentHash)) return true;
+  try {
+    return isLegacyV1SearchPy(manifestKey, fs.readFileSync(targetPath, "utf8"));
+  } catch {
+    return false;
+  }
 }
 
 function listSkillFolders(sourceDir: string): string[] {
@@ -100,19 +164,23 @@ function listSkillFolders(sourceDir: string): string[] {
     .sort();
 }
 
-function copySkillFolder(from: string, to: string): void {
-  fs.mkdirSync(to, { recursive: true });
-  for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
-    const sourcePath = path.join(from, entry.name);
-    const targetPath = path.join(to, entry.name);
+function listRelativeFiles(root: string, prefix = ""): string[] {
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(root, entry.name);
     if (entry.isDirectory()) {
-      copySkillFolder(sourcePath, targetPath);
+      files.push(...listRelativeFiles(full, relative));
       continue;
     }
-    if (entry.isFile()) {
-      fs.copyFileSync(sourcePath, targetPath);
-    }
+    if (entry.isFile()) files.push(relative);
   }
+  return files.sort();
+}
+
+function copyFile(from: string, to: string): void {
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.copyFileSync(from, to);
 }
 
 function markHelpersExecutable(skillDir: string): void {
@@ -137,4 +205,25 @@ function walkFiles(root: string, visit: (filePath: string) => void): void {
     }
     if (entry.isFile()) visit(full);
   }
+}
+
+function readManifest(targetDir: string): Record<string, string> {
+  const filePath = path.join(targetDir, STARTER_MANIFEST_NAME);
+  if (!fs.existsSync(filePath)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const manifest: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === "string" && value) manifest[key] = value;
+    }
+    return manifest;
+  } catch {
+    return {};
+  }
+}
+
+function writeManifest(targetDir: string, manifest: Record<string, string>): void {
+  const filePath = path.join(targetDir, STARTER_MANIFEST_NAME);
+  fs.writeFileSync(filePath, `${JSON.stringify(manifest, null, 2)}\n`);
 }

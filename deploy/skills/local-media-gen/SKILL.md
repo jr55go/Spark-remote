@@ -20,12 +20,15 @@ print("comfyui", shutil.which("comfy") or "missing")
 print("ollama", shutil.which("ollama") or "missing")
 print("ffmpeg", shutil.which("ffmpeg") or "missing")
 PY
+python3 -c "import torch; print(torch.__version__, 'cuda', torch.cuda.is_available())" || true
 ollama list || true
 ls -d ~/ComfyUI /opt/ComfyUI ~/.cache/huggingface 2>/dev/null || true
 free -h
 df -h
 nvidia-smi || true
 ```
+
+DGX Spark is Ubuntu ARM64 with CUDA. Prefer a CUDA-enabled `torch` that is already installed. A generic `pip install torch` may install a CPU wheel or fail on ARM64.
 
 ## 2. Ask before multi-GB weights
 
@@ -40,9 +43,16 @@ On DGX Spark (128 GB unified memory, ARM64, CUDA):
 - Images: recommend **FLUX.1-schnell** through Python `diffusers`.
 - Video: recommend **Wan** or **LTX-Video** if disk and memory allow.
 
+Search candidates with:
+
+```bash
+python3 ~/.config/opencode/skills/web-search/search.py --hf "flux schnell"
+python3 ~/.config/opencode/skills/web-search/search.py --hf "wan text-to-video"
+```
+
 ## 3. Generate an image
 
-After the user approves any download, save the result under `/tmp/opencode/` so Spark Remote shows it inline:
+After the user approves any download, save the result under `/tmp/opencode/` so Spark Remote shows it inline with `GET /api/media?path=/tmp/opencode/generated.png`:
 
 ```bash
 mkdir -p /tmp/opencode
@@ -60,15 +70,27 @@ print(out)
 PY
 ```
 
-If `diffusers` or `torch` is missing, ask before installing:
+If `diffusers` or `torch` is missing, ask before installing. Ubuntu 24.04 may block plain `pip install --user`:
 
 ```bash
-python3 -m pip install --user torch diffusers transformers accelerate sentencepiece protobuf
+python3 -m pip install --user diffusers transformers accelerate sentencepiece protobuf
 ```
+
+If pip reports an externally managed environment:
+
+```bash
+python3 -m pip install --user --break-system-packages diffusers transformers accelerate sentencepiece protobuf
+```
+
+Do not replace a working CUDA `torch` with a CPU wheel.
 
 ## 4. Generate a video
 
-Prefer an already-installed ComfyUI, Wan, or LTX-Video workflow. Save a preview frame or the video next to `/tmp/opencode/`. If you extract a still with `ffmpeg`, write a `.png` under `/tmp/opencode/` and mention that path so the PWA can preview it.
+Prefer an already-installed ComfyUI, Wan, or LTX-Video workflow. The PWA previews image files (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`) from `/tmp/opencode/` through `GET /api/media`. It does not inline `.mp4` files. If you extract a still with `ffmpeg`, write a `.png` under `/tmp/opencode/` and mention that path so the PWA can preview it:
+
+```bash
+ffmpeg -y -i /tmp/opencode/clip.mp4 -frames:v 1 /tmp/opencode/clip-preview.png
+```
 
 ## 5. Reply
 

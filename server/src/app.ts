@@ -107,8 +107,13 @@ export function createApp(deps: AppDeps) {
         });
         if (result.missingSource) {
           console.warn(`Starter skill pack not found at ${result.sourceDir}`);
-        } else if (result.installed.length) {
-          console.log(`Installed starter skills: ${result.installed.join(", ")}`);
+        } else {
+          if (result.installed.length) {
+            console.log(`Installed starter skills: ${result.installed.join(", ")}`);
+          }
+          if (result.updated.length) {
+            console.log(`Updated starter skills: ${result.updated.join(", ")}`);
+          }
         }
       } catch (error) {
         console.warn(

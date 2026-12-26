@@ -59,6 +59,8 @@ Bridge health:
 curl -s http://127.0.0.1:8787/api/health
 ```
 
+If `BRIDGE_TOKEN` is set, add `-H "Authorization: Bearer $BRIDGE_TOKEN"`.
+
 ## How to report
 
 Summarize in plain English:

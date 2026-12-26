@@ -14,15 +14,21 @@ ollama list
 ollama ps
 curl -s http://127.0.0.1:11434/api/tags
 curl -s http://127.0.0.1:8000/v1/models
+curl -s http://127.0.0.1:8787/api/models
 free -h
 df -h
 ```
+
+If `BRIDGE_TOKEN` is set, add `-H "Authorization: Bearer $BRIDGE_TOKEN"` to Spark Remote `/api` calls.
 
 ## 2. Search for a candidate
 
 Prefer the local web-search helper:
 
 ```bash
+python3 ~/.config/opencode/skills/web-search/search.py --ollama "qwen coder"
+python3 ~/.config/opencode/skills/web-search/search.py --hf "flux.1-schnell"
+python3 ~/.config/opencode/skills/web-search/search.py --github "wan video comfyui"
 python3 ~/.config/opencode/skills/web-search/search.py "ollama library qwen coder"
 python3 ~/.config/opencode/skills/web-search/search.py --fetch "https://ollama.com/library"
 ```
@@ -30,7 +36,7 @@ python3 ~/.config/opencode/skills/web-search/search.py --fetch "https://ollama.c
 Hugging Face API (no key required for public models):
 
 ```bash
-curl -s "https://huggingface.co/api/models?search=flux.1-schnell&limit=5"
+curl -s "https://huggingface.co/api/models?search=flux.1-schnell&sort=downloads&direction=-1&limit=5"
 ```
 
 If those commands fail, search with `web-search` and then `--fetch` the model page.
@@ -54,7 +60,7 @@ ollama pull <model>
 curl -s -X POST http://127.0.0.1:8787/api/models/sync
 ```
 
-The sync call refreshes OpenCode and the Spark Remote model list so the new model appears in the WebUI immediately.
+The sync call refreshes OpenCode and the Spark Remote model list so the new model appears in the WebUI immediately. If `BRIDGE_TOKEN` is set, add `-H "Authorization: Bearer $BRIDGE_TOKEN"`.
 
 ## 6. Confirm
 
