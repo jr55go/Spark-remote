@@ -2,10 +2,8 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { registerSW } from "virtual:pwa-register";
 import App from "./App";
-import { applyStandaloneClass } from "./standalone";
 import "./index.css";
 
-applyStandaloneClass();
 registerSW({ immediate: true });
 
 ReactDOM.createRoot(document.getElementById("root")!).render(

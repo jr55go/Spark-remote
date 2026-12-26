@@ -610,10 +610,13 @@ describe("Spark Remote UI", () => {
   it("keeps hidden file inputs from covering the composer textarea", async () => {
     render(<App />);
     await screen.findByPlaceholderText("Message the agent");
+    const composer = document.querySelector(".composer") as HTMLFormElement;
     const fileInputs = [...document.querySelectorAll("input.sr-file")] as HTMLInputElement[];
     expect(fileInputs.length).toBe(3);
     for (const input of fileInputs) {
       expect(input).toHaveAttribute("type", "file");
+      expect(composer.contains(input)).toBe(false);
+      expect(input).toHaveAttribute("aria-hidden", "true");
     }
   });
 
