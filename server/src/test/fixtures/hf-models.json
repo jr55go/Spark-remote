@@ -1,0 +1,16 @@
+[
+  {
+    "id": "black-forest-labs/FLUX.1-schnell",
+    "likes": 1200,
+    "downloads": 4500000,
+    "pipeline_tag": "text-to-image",
+    "modelId": "black-forest-labs/FLUX.1-schnell"
+  },
+  {
+    "id": "Wan-AI/Wan2.1-T2V-1.3B",
+    "likes": 310,
+    "downloads": 880000,
+    "pipeline_tag": "text-to-video",
+    "modelId": "Wan-AI/Wan2.1-T2V-1.3B"
+  }
+]

@@ -21,6 +21,9 @@ Do **not** use OpenCode's built-in `websearch` tool. It cancels in local-only se
 
 ```bash
 python3 ~/.config/opencode/skills/web-search/search.py "<query>"
+python3 ~/.config/opencode/skills/web-search/search.py --hf "<model>"
+python3 ~/.config/opencode/skills/web-search/search.py --github "<repo>"
+python3 ~/.config/opencode/skills/web-search/search.py --ollama "<model>"
 python3 ~/.config/opencode/skills/web-search/search.py --fetch <url>
 ```
 

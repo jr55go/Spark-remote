@@ -48,3 +48,16 @@ if command -v systemctl >/dev/null 2>&1; then
 else
   echo "systemctl not found"
 fi
+
+echo
+echo "=== bridge health ==="
+if command -v curl >/dev/null 2>&1; then
+  if [[ -n "${BRIDGE_TOKEN:-}" ]]; then
+    curl -sS --max-time 3 -H "Authorization: Bearer ${BRIDGE_TOKEN}" http://127.0.0.1:8787/api/health || echo "bridge not reachable"
+  else
+    curl -sS --max-time 3 http://127.0.0.1:8787/api/health || echo "bridge not reachable"
+  fi
+  echo
+else
+  echo "curl not found"
+fi

@@ -25,17 +25,24 @@ python3 -m pip install --user playwright
 python3 -m playwright install chromium
 ```
 
+Ubuntu 24.04 on DGX Spark may refuse `pip install --user` with an "externally managed environment" error. If that happens:
+
+```bash
+python3 -m pip install --user --break-system-packages playwright
+python3 -m playwright install chromium
+```
+
 On Ubuntu ARM64 / DGX Spark you can also install the distro browser:
 
 ```bash
 sudo apt-get update && sudo apt-get install -y chromium-browser
 ```
 
-Ask before `sudo`.
+Ask before `sudo`. If `chromium-browser` is only a snap wrapper, prefer Playwright's Chromium on ARM64.
 
 ## 3. Screenshots
 
-Always write images under `/tmp/opencode/` so the PWA can render them inline:
+Always write images under `/tmp/opencode/` so the PWA can render them inline through `GET /api/media?path=...`:
 
 ```bash
 mkdir -p /tmp/opencode
@@ -93,4 +100,8 @@ Ask before submitting a form that changes remote state, sends a message, or spen
 
 ## 5. Read a JS-rendered page
 
-If `web-search --fetch` returns an empty shell, open the URL in Playwright, then print `page.inner_text("body")`.
+If this fetch returns an empty shell, open the URL in Playwright, then print `page.inner_text("body")`:
+
+```bash
+python3 ~/.config/opencode/skills/web-search/search.py --fetch "https://example.com"
+```
