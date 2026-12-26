@@ -26,9 +26,10 @@ export function chooseDemoAutoModel(
   mode: AgentMode,
   models: ModelInfo[],
   health: HealthReport,
+  needsVision = false,
 ): RoutedModel {
   const available = models.filter((model) => !isAutoModel(model) && model.supportsTools !== false && !isDemoNonToolModel(model));
-  const category = classifyDemoTask(text, mode);
+  const category = classifyDemoTask(text, mode, needsVision);
   const loaded = health.ollama.loaded ?? [];
   const ranked = rankDemoModels(category, available, text);
   const usable = ranked.filter((model) => canUseDemoModel(model, health.memory.availableBytes, loaded));
@@ -51,6 +52,8 @@ export function chooseDemoAutoModel(
         ? `Best local coding model (${ram})`
         : category === "media"
           ? `Best local tool-capable model for media generation (${ram})`
+        : category === "vision"
+          ? `Best local vision-capable model (${ram})`
         : category === "reasoning"
           ? `Best local reasoning model (${ram})`
           : category === "quick"
@@ -59,7 +62,8 @@ export function chooseDemoAutoModel(
   };
 }
 
-function classifyDemoTask(text: string, mode: AgentMode): TaskCategory {
+function classifyDemoTask(text: string, mode: AgentMode, needsVision = false): TaskCategory {
+  if (needsVision) return "vision";
   const trimmed = text.trim();
   const words = trimmed.split(/\s+/).filter(Boolean);
   const code = /\b(code|coding|build|fix|debug|script|repo|file|files|terminal|deploy|api|html|css|python|bash)\b/i.test(trimmed);
@@ -80,6 +84,9 @@ function classifyDemoTask(text: string, mode: AgentMode): TaskCategory {
 function rankDemoModels(category: TaskCategory, models: ModelInfo[], text: string): ModelInfo[] {
   const hay = (model: ModelInfo) => `${model.id} ${model.name}`.toLowerCase();
   const match = (needles: string[]) => models.filter((model) => needles.some((needle) => hay(model).includes(needle)));
+  if (category === "vision") {
+    return unique([...match(["gemma4", "llava", "vision", "qwen2.5-vl"]), ...models]);
+  }
   if (category === "coding" || category === "media") {
     return unique([
       ...match(["qwen3-coder-next"]),

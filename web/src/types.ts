@@ -15,6 +15,17 @@ export interface ModelInfo {
   name: string;
   enabled?: boolean;
   supportsTools?: boolean;
+  supportsVision?: boolean;
+}
+
+export interface ChatAttachment {
+  id?: string;
+  name: string;
+  mime?: string;
+  size?: number;
+  path?: string;
+  kind?: "image" | "pdf" | "text" | "office" | "archive" | "other" | string;
+  previewUrl?: string;
 }
 
 export interface SessionInfo {
@@ -44,7 +55,7 @@ export interface ChatPart {
   tool?: ToolActivity;
 }
 
-export type TaskCategory = "coding" | "reasoning" | "quick" | "chat" | "media";
+export type TaskCategory = "coding" | "reasoning" | "quick" | "chat" | "media" | "vision";
 
 export interface RoutedModel {
   providerID: string;
@@ -61,6 +72,7 @@ export interface ChatMessage {
   createdAt: number;
   parts?: ChatPart[];
   routed?: RoutedModel;
+  attachments?: ChatAttachment[];
 }
 
 export interface PermissionCard {

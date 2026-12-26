@@ -1,7 +1,12 @@
 import type { BridgeConfig } from "./config.js";
 import { parseOllamaPs, readMemoryStats } from "./health.js";
 import { detectMediaRequest } from "./media-capabilities.js";
-import { annotateModelsWithToolSupport, modelSupportsTools } from "./ollama-capabilities.js";
+import {
+  annotateModelsWithCapabilities,
+  looksLikeVisionModel,
+  modelSupportsTools,
+  modelSupportsVision,
+} from "./ollama-capabilities.js";
 import type { AgentMode, LoadedOllamaModel, ModelInfo } from "./types.js";
 
 export const AUTO_PROVIDER_ID = "auto";
@@ -12,7 +17,7 @@ export const SMALL_MODEL_MAX_BYTES = 8 * 1024 ** 3;
 
 const GB = 1024 ** 3;
 
-export type TaskCategory = "coding" | "reasoning" | "quick" | "chat" | "media";
+export type TaskCategory = "coding" | "reasoning" | "quick" | "chat" | "media" | "vision";
 
 export interface RouterModel {
   providerID: string;
@@ -21,6 +26,7 @@ export interface RouterModel {
   modelID?: string;
   sizeBytes?: number;
   supportsTools?: boolean;
+  supportsVision?: boolean;
 }
 
 export interface OllamaTagInfo {
@@ -35,6 +41,7 @@ export interface ChooseAutoModelInput {
   availableBytes: number;
   loaded?: Array<Pick<LoadedOllamaModel, "name" | "sizeBytes">>;
   tags?: OllamaTagInfo[];
+  needsVision?: boolean;
 }
 
 export interface AutoModelChoice {
@@ -71,7 +78,8 @@ export function isAutoModel(model: unknown, autoModel?: unknown): boolean {
   return String(ref.providerID ?? "") === AUTO_PROVIDER_ID || String(ref.id ?? "") === AUTO_MODEL_ID;
 }
 
-export function classifyTask(text: string, mode: AgentMode): TaskCategory {
+export function classifyTask(text: string, mode: AgentMode, needsVision = false): TaskCategory {
+  if (needsVision) return "vision";
   const trimmed = text.trim();
   if (!trimmed) return mode === "plan" ? "reasoning" : "coding";
 
@@ -109,26 +117,33 @@ export function chooseAutoModel(input: ChooseAutoModelInput): AutoModelChoice {
     throw new Error("No tool-capable models are available to route this message.");
   }
 
-  const category = classifyTask(input.text, input.mode);
+  const category = classifyTask(input.text, input.mode, Boolean(input.needsVision));
   const loaded = input.loaded ?? [];
   const availableBytes = Math.max(0, input.availableBytes);
-  const ranked = rankModels(category, models, input.text);
+  const visionModels = enriched.filter((model) => modelSupportsVision(model) || looksLikeVisionModel(model));
+  const pool = category === "vision" && visionModels.length ? visionModels : models;
+  const ranked = rankModels(category, pool, input.text);
   const usable = ranked.filter((model) => canUseModel(model, availableBytes, loaded));
   const preferred = usable[0] ?? smallestFitting(models, availableBytes, loaded) ?? models[0];
   const loadedClose = usable.find((model) => isLoaded(model, loaded) && isCloseLoadedMatch(category, model));
   const picked =
-    loadedClose && preferred && !isLoaded(preferred, loaded) && category !== "chat" ? loadedClose : preferred;
+    loadedClose && preferred && !isLoaded(preferred, loaded) && category !== "chat" && category !== "vision"
+      ? loadedClose
+      : preferred;
+  const missingVision = category === "vision" && !visionModels.length;
 
   return {
     model: { providerID: picked.providerID, id: picked.id },
     category,
-    reason: explainChoice({
-      category,
-      picked,
-      preferredTop: ranked[0],
-      availableBytes,
-      loaded,
-    }),
+    reason: missingVision
+      ? "No vision-capable model is installed. Attachments will use extracted text; pull gemma4:31b to let a local model see images."
+      : explainChoice({
+          category,
+          picked,
+          preferredTop: ranked[0],
+          availableBytes,
+          loaded,
+        }),
     label: picked.id,
   };
 }
@@ -140,7 +155,7 @@ export async function loadAutoRouteContext(
   const [memory, ollama, annotated] = await Promise.all([
     readMemoryStats(),
     readOllamaSnapshot(config.ollamaUrl),
-    annotateModelsWithToolSupport(models, config.ollamaUrl),
+    annotateModelsWithCapabilities(models, config.ollamaUrl),
   ]);
   return {
     models: annotated.map((model) => ({
@@ -149,6 +164,7 @@ export async function loadAutoRouteContext(
       name: model.name,
       modelID: model.modelID,
       supportsTools: model.supportsTools,
+      supportsVision: model.supportsVision,
     })),
     availableBytes: memory.availableBytes,
     loaded: ollama.loaded,
@@ -183,6 +199,16 @@ export function parseOllamaTags(payload: unknown): OllamaTagInfo[] {
 }
 
 function rankModels(category: TaskCategory, models: RouterModel[], text: string): RouterModel[] {
+  if (category === "vision") {
+    return uniqueModels([
+      ...matchNeedles(models, ["gemma4", "gemma-4", "gemma 4"]),
+      ...matchNeedles(models, ["qwen2.5-vl", "qwen3-vl", "qwen2-vl"]),
+      ...matchNeedles(models, ["llama3.2-vision", "llava", "minicpm-v", "moondream"]),
+      ...models.filter((model) => modelSupportsVision(model) || looksLikeVisionModel(model)),
+      ...models,
+    ]);
+  }
+
   if (category === "coding" || category === "media") {
     return uniqueModels([
       ...matchNeedles(models, ["qwen3-coder-next"]),
@@ -251,6 +277,7 @@ function explainChoice(input: {
 
   if (input.category === "coding") return `Best local coding model (${ram})`;
   if (input.category === "media") return `Best local tool-capable model for media generation (${ram})`;
+  if (input.category === "vision") return `Best local vision-capable model (${ram})`;
   if (input.category === "reasoning") return `Best local reasoning model (${ram})`;
   if (input.category === "quick") return `Fast small model for a short message (${ram})`;
   return `Best local chat model (${ram})`;
@@ -296,6 +323,7 @@ function smallestFitting(
 }
 
 function isCloseLoadedMatch(category: TaskCategory, model: RouterModel): boolean {
+  if (category === "vision") return modelSupportsVision(model) || looksLikeVisionModel(model);
   if (category === "coding" || category === "media") return isCoderFamily(model);
   if (category === "quick") return estimateSizeBytes(model) <= SMALL_MODEL_MAX_BYTES;
   if (category === "reasoning") {

@@ -1,5 +1,15 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "./api";
+import {
+  ATTACH_ACCEPT,
+  extractArtifactPaths,
+  formatBytes,
+  isImageAttachment,
+  MAX_CLIENT_UPLOAD_BYTES,
+  pendingFromFiles,
+  revokePending,
+  type PendingAttachment,
+} from "./attachments";
 import { AUTO_MODEL, isAutoModel, withAutoModel } from "./auto-route";
 import { AutomationsView } from "./AutomationsView";
 import { DemoEngine } from "./demo";
@@ -15,6 +25,7 @@ import type {
   AutomationInfo,
   AutomationWrite,
   BridgeEvent,
+  ChatAttachment,
   ChatMessage,
   ChatPart,
   ConnectionMode,
@@ -37,6 +48,11 @@ const demo = new DemoEngine();
 const WAITING_FOR_FIRST_TOKEN =
   "Still waiting for the first token. A large local model may still be loading into unified memory — check the RAM chip if this stays quiet.";
 const LIVE_STREAM_DISCONNECTED = "Live event stream disconnected. Demo Mode stays available in Settings.";
+const STARTER_CHIPS = [
+  { label: "Analyze a PDF or image", prompt: "Analyze the attached PDF or image and summarize what it contains." },
+  { label: "Research the web", prompt: "Research this topic on the web and give me a short, sourced summary:" },
+  { label: "Build or fix something on Spark", prompt: "Build or fix this on the Spark:" },
+];
 
 export default function App() {
   const [settings, setSettings] = useState<SettingsState>(() => loadSettings());
@@ -49,13 +65,17 @@ export default function App() {
   const [preferredModel, setPreferredModel] = useState<ModelRef | undefined>(AUTO_MODEL);
   const [lastRoute, setLastRoute] = useState<RoutedModel | null>(null);
   const [draft, setDraft] = useState("");
+  const [pending, setPending] = useState<PendingAttachment[]>([]);
+  const [attachMenu, setAttachMenu] = useState(false);
+  const [lightbox, setLightbox] = useState<string | null>(null);
+  const [sessionQuery, setSessionQuery] = useState("");
   const [agentMode, setAgentMode] = useState<AgentMode>("build");
   const [thinkingSince, setThinkingSince] = useState<number | null>(null);
   const [slowFirstToken, setSlowFirstToken] = useState(false);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [permission, setPermission] = useState<PermissionCard | null>(null);
-  const [sheet, setSheet] = useState<"sessions" | "settings" | "new" | null>(null);
+  const [sheet, setSheet] = useState<"sessions" | "settings" | "new" | "files" | null>(null);
   const [error, setError] = useState("");
   const [listening, setListening] = useState(false);
   const [folders, setFolders] = useState<FolderListing | null>(null);
@@ -70,6 +90,11 @@ export default function App() {
   const [syncingModels, setSyncingModels] = useState(false);
   const [syncStatus, setSyncStatus] = useState("");
   const speechRef = useRef<SpeechHandle | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingRef = useRef<PendingAttachment[]>([]);
+  pendingRef.current = pending;
   const appRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -126,6 +151,24 @@ export default function App() {
   useEffect(() => {
     scrollMessagesToBottom();
   }, [messages, permission, thinkingSince]);
+
+  useEffect(() => {
+    if (!attachMenu) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAttachMenu(false);
+    };
+    const onPointer = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest(".attach-menu, [aria-label='Add attachment']")) return;
+      setAttachMenu(false);
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onPointer);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPointer);
+    };
+  }, [attachMenu]);
 
   useEffect(() => {
     if (!thinkingSince) {
@@ -535,13 +578,16 @@ export default function App() {
     return created.session;
   }
 
-  async function send(event?: FormEvent) {
+  async function send(event?: FormEvent, overrideText?: string) {
     event?.preventDefault();
-    const text = draft.trim();
-    if (!text || sending) return;
+    const text = (overrideText ?? draft).trim();
+    const files = pendingRef.current;
+    if ((!text && !files.length) || sending) return;
     const steer = Boolean(active && (active.status === "running" || thinkingSince));
     setSending(true);
     setDraft("");
+    setPending([]);
+    setAttachMenu(false);
     setError("");
     if (!steer) {
       lastRouteRef.current = null;
@@ -563,13 +609,20 @@ export default function App() {
     }
     try {
       const session = await ensureSession();
+      const demoAttachments: ChatAttachment[] = files.map((item) => ({
+        name: item.name,
+        mime: item.mime,
+        size: item.size,
+        kind: item.kind,
+        previewUrl: item.previewUrl,
+      }));
       if (mode === "demo") {
         setMessages(demo.getMessages(session.id));
         if (steer) steerPromptAcceptedRef.current = true;
         void demo
           .runTurn(
             session.id,
-            text,
+            text || "Please look at the attached file(s).",
             agentMode,
             (bridgeEvent) => {
               handleEvent(bridgeEvent);
@@ -577,7 +630,7 @@ export default function App() {
               setSessions(demo.listSessions());
             },
             selectedModel,
-            { interrupt: steer },
+            { interrupt: steer, attachments: demoAttachments },
           )
           .then(() => {
             setMessages([...demo.getMessages(session.id)]);
@@ -590,14 +643,29 @@ export default function App() {
           });
         return;
       }
+      const uploaded: ChatAttachment[] = [];
+      for (const item of files) {
+        const saved = await api.upload(settings, session.id, item.file);
+        uploaded.push({
+          ...saved.upload,
+          previewUrl: item.previewUrl,
+        });
+      }
       setMessages((current) => [
         ...current,
-        { id: `local_${Date.now()}`, role: "user", text, createdAt: Date.now() },
+        {
+          id: `local_${Date.now()}`,
+          role: "user",
+          text: text || "Please look at the attached file(s).",
+          createdAt: Date.now(),
+          attachments: uploaded.length ? uploaded : demoAttachments,
+        },
       ]);
       const result = await api.prompt(settings, session.id, {
-        text,
+        text: text || "Please look at the attached file(s).",
         mode: agentMode,
         interrupt: steer || undefined,
+        attachmentIds: uploaded.map((item) => item.id).filter((id): id is string => Boolean(id)),
         model: selectedModel
           ? { id: selectedModel.id, providerID: selectedModel.providerID }
           : undefined,
@@ -633,6 +701,7 @@ export default function App() {
       steeringRef.current = false;
       steerPromptAcceptedRef.current = false;
       stopThinking();
+      setPending(files);
       const message =
         err instanceof ApiError ? `${err.message}${err.hint ? `\n${err.hint}` : ""}` : "Could not send prompt.";
       setError(message);
@@ -716,8 +785,9 @@ export default function App() {
       setListening(false);
       return;
     }
+    const prefix = draft.trim();
     const handle = startSpeech({
-      onText: (text) => setDraft(text),
+      onText: (text) => setDraft(prefix ? `${prefix} ${text}` : text),
       onError: (message) => setError(message),
       onEnd: () => setListening(false),
     });
@@ -800,6 +870,76 @@ export default function App() {
 
   function focusComposer() {
     composerRef.current?.focus();
+  }
+
+  function addFiles(fileList: FileList | File[] | null) {
+    const incoming = [...(fileList ?? [])];
+    if (!incoming.length) return;
+    const tooBig = incoming.find((file) => file.size > MAX_CLIENT_UPLOAD_BYTES);
+    if (tooBig) {
+      setError(`${tooBig.name} is larger than 25 MB.`);
+      return;
+    }
+    setPending((current) => [...current, ...pendingFromFiles(incoming)].slice(0, 8));
+    setAttachMenu(false);
+  }
+
+  function removePending(localId: string) {
+    setPending((current) => {
+      const next = current.filter((item) => item.localId !== localId);
+      const removed = current.find((item) => item.localId === localId);
+      if (removed) revokePending([removed]);
+      return next;
+    });
+  }
+
+  async function copyText(value: string) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+        return;
+      }
+      throw new Error("clipboard unavailable");
+    } catch {
+      setError("Could not copy to the clipboard.");
+    }
+  }
+
+  async function retryMessage(message: ChatMessage) {
+    const source =
+      message.role === "user"
+        ? message
+        : [...messages].reverse().find((item) => item.role === "user");
+    if (!source) return;
+    const next = source.text === "Please look at the attached file(s)." ? "" : source.text;
+    setDraft(next);
+    await send(undefined, next || source.text);
+  }
+
+  function editMessage(message: ChatMessage) {
+    setDraft(message.text === "Please look at the attached file(s)." ? "" : message.text);
+    composerRef.current?.focus();
+  }
+
+  async function renameSession(id: string, title: string) {
+    const next = title.trim();
+    if (!next) return;
+    setSessions((current) => current.map((session) => (session.id === id ? { ...session, title: next } : session)));
+    if (mode === "demo") demo.renameSession(id, next);
+    else await api.renameSession(settings, id, next).catch((err) => setError(String(err.message ?? err)));
+  }
+
+  async function deleteSession(id: string) {
+    if (mode === "demo") demo.deleteSession(id);
+    else await api.deleteSession(settings, id).catch((err) => setError(String(err.message ?? err)));
+    const remaining = mode === "demo" ? demo.listSessions() : sessions.filter((session) => session.id !== id);
+    setSessions(remaining);
+    if (activeId === id) {
+      const next = remaining[0];
+      setActiveId(next?.id ?? "");
+      setMessages(next ? (mode === "demo" ? demo.getMessages(next.id) : []) : []);
+      if (next && mode === "live") await loadLiveMessages(next.id).catch(() => undefined);
+    }
   }
 
   function insertSkill(skill: SkillInfo) {
@@ -925,6 +1065,9 @@ export default function App() {
           {thinkingSince ? "Thinking" : statusLabel}
         </span>
         <RamChip memory={health?.memory} onOpen={() => setSheet("settings")} />
+        <button className="ghost files-btn" onClick={() => setSheet("files")} aria-label="Open files">
+          Files
+        </button>
         <button className="icon-btn" onClick={() => setSheet("settings")} aria-label="Open settings">
           ⚙
         </button>
@@ -937,6 +1080,10 @@ export default function App() {
             activeId={active?.id}
             onSelect={selectSession}
             onNew={openNewSession}
+            query={sessionQuery}
+            onQuery={setSessionQuery}
+            onRename={renameSession}
+            onDelete={deleteSession}
           />
         </aside>
 
@@ -971,7 +1118,16 @@ export default function App() {
           ) : null}
           {slowFirstToken && thinkingSince ? <div className="banner warn">{WAITING_FOR_FIRST_TOKEN}</div> : null}
           {error ? <div className="banner warn">{error}</div> : null}
-          <div className="messages" ref={messagesRef} onScroll={onMessagesScroll}>
+          <div
+            className="messages"
+            ref={messagesRef}
+            onScroll={onMessagesScroll}
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event: DragEvent<HTMLDivElement>) => {
+              event.preventDefault();
+              addFiles(event.dataTransfer.files);
+            }}
+          >
             {messages.length === 0 && !thinkingSince ? (
               <div className="empty">Ask a question, or tell the agent what to inspect, build, or fix.</div>
             ) : (
@@ -980,9 +1136,33 @@ export default function App() {
                   key={message.id}
                   message={message}
                   mediaUrl={(absPath) => api.mediaUrl(settings, absPath)}
+                  fileUrl={(absPath, download) => api.fileUrl(settings, absPath, download)}
+                  uploadUrl={(uploadId) => (active?.id ? api.uploadUrl(settings, active.id, uploadId) : "")}
+                  onCopy={copyText}
+                  onRetry={() => void retryMessage(message)}
+                  onEdit={() => editMessage(message)}
+                  onOpenImage={setLightbox}
                 />
               ))
             )}
+            {!thinkingSince && !messages.some((message) => message.role === "user") ? (
+              <div className="starter-chips">
+                {STARTER_CHIPS.map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    className="chip"
+                    onClick={() => {
+                      setDraft(chip.prompt);
+                      if (chip.label.startsWith("Analyze")) setAttachMenu(true);
+                      composerRef.current?.focus();
+                    }}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             {lastRoute && thinkingSince && lastAssistantRoute(messages)?.id !== lastRoute.id ? (
               <RoutePill routed={lastRoute} />
             ) : null}
@@ -1031,12 +1211,83 @@ export default function App() {
                 ))}
               </select>
             </div>
+            {pending.length ? (
+              <div className="attach-preview" aria-label="Attachments">
+                {pending.map((item) => (
+                  <div key={item.localId} className={`attach-chip ${item.kind ?? ""}`}>
+                    {item.previewUrl ? <img src={item.previewUrl} alt="" /> : <span className="attach-ext">{(item.kind ?? "file").toUpperCase()}</span>}
+                    <span>
+                      <strong>{item.name}</strong>
+                      <em>
+                        {formatBytes(item.size)} · {item.kind}
+                      </em>
+                    </span>
+                    <button type="button" className="ghost" aria-label={`Remove ${item.name}`} onClick={() => removePending(item.localId)}>
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {attachMenu ? (
+              <div className="attach-menu" role="menu">
+                <button type="button" onClick={() => photoInputRef.current?.click()}>
+                  Photo library
+                </button>
+                <button type="button" onClick={() => cameraInputRef.current?.click()}>
+                  Take photo
+                </button>
+                <button type="button" onClick={() => fileInputRef.current?.click()}>
+                  Files
+                </button>
+              </div>
+            ) : null}
+            <input
+              ref={photoInputRef}
+              className="sr-file"
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={(event) => {
+                addFiles(event.target.files);
+                event.target.value = "";
+              }}
+            />
+            <input
+              ref={cameraInputRef}
+              className="sr-file"
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={(event) => {
+                addFiles(event.target.files);
+                event.target.value = "";
+              }}
+            />
+            <input
+              ref={fileInputRef}
+              className="sr-file"
+              type="file"
+              accept={ATTACH_ACCEPT}
+              multiple
+              onChange={(event) => {
+                addFiles(event.target.files);
+                event.target.value = "";
+              }}
+            />
             <textarea
               ref={composerRef}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onPointerDown={markComposerInteracting}
               onFocus={markComposerInteracting}
+              onPaste={(event) => {
+                const images = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
+                if (images.length) {
+                  event.preventDefault();
+                  addFiles(images);
+                }
+              }}
               placeholder={
                 listening ? "Listening…" : turnRunning ? "Course-correct or add instructions..." : "Message the agent"
               }
@@ -1046,8 +1297,23 @@ export default function App() {
               autoComplete="off"
             />
             <div className="composer-row">
-              <button type="button" className={`ghost ${listening ? "chip active" : ""}`} onClick={toggleVoice}>
-                {listening ? "Stop" : speechSupported() ? "Talk" : "Voice unavailable"}
+              <button
+                type="button"
+                className={`icon-btn ${attachMenu ? "chip active" : ""}`}
+                aria-label="Add attachment"
+                onClick={() => setAttachMenu((open) => !open)}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                className={`icon-btn ${listening ? "chip active listening" : ""}`}
+                aria-label={listening ? "Stop voice input" : "Start voice input"}
+                title={speechSupported() ? "Dictate a message" : "Voice input is not available in this browser. Type your message instead."}
+                disabled={!speechSupported() && !listening}
+                onClick={toggleVoice}
+              >
+                {listening ? "●" : "Mic"}
               </button>
               {turnRunning || stopping ? (
                 <button
@@ -1062,7 +1328,7 @@ export default function App() {
               <button
                 className="primary"
                 type="submit"
-                disabled={!draft.trim() || sending}
+                disabled={(!draft.trim() && !pending.length) || sending}
                 title={turnRunning ? "Adds guidance to the active run" : undefined}
               >
                 {turnRunning ? "Steer" : "Send"}
@@ -1112,7 +1378,16 @@ export default function App() {
                 Close
               </button>
             </div>
-            <SessionList sessions={sessions} activeId={active?.id} onSelect={selectSession} onNew={openNewSession} />
+            <SessionList
+              sessions={sessions}
+              activeId={active?.id}
+              onSelect={selectSession}
+              onNew={openNewSession}
+              query={sessionQuery}
+              onQuery={setSessionQuery}
+              onRename={renameSession}
+              onDelete={deleteSession}
+            />
           </div>
         </div>
       ) : null}
@@ -1181,6 +1456,31 @@ export default function App() {
         </div>
       ) : null}
 
+      {sheet === "files" ? (
+        <div className="sheet" onClick={() => setSheet(null)}>
+          <div className="sheet-card" onClick={(event) => event.stopPropagation()}>
+            <div className="sheet-head">
+              <h2>Files</h2>
+              <button className="ghost" onClick={() => setSheet(null)}>
+                Close
+              </button>
+            </div>
+            <FilesDrawer
+              messages={messages}
+              fileUrl={(absPath, download) => api.fileUrl(settings, absPath, download)}
+              mediaUrl={(absPath) => api.mediaUrl(settings, absPath)}
+              onOpenImage={setLightbox}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {lightbox ? (
+        <div className="lightbox" onClick={() => setLightbox(null)}>
+          <img src={lightbox} alt="Attachment preview" />
+        </div>
+      ) : null}
+
       {sheet === "new" ? (
         <div className="sheet" onClick={() => setSheet(null)}>
           <div className="sheet-card" onClick={(event) => event.stopPropagation()}>
@@ -1237,12 +1537,24 @@ function SessionList({
   activeId,
   onSelect,
   onNew,
+  query,
+  onQuery,
+  onRename,
+  onDelete,
 }: {
   sessions: SessionInfo[];
   activeId?: string;
   onSelect: (id: string) => void;
   onNew: () => void;
+  query: string;
+  onQuery: (value: string) => void;
+  onRename: (id: string, title: string) => void;
+  onDelete: (id: string) => void;
 }) {
+  const filtered = sessions.filter((session) => {
+    const hay = `${session.title} ${session.directory}`.toLowerCase();
+    return hay.includes(query.trim().toLowerCase());
+  });
   return (
     <>
       <div className="composer-row" style={{ marginBottom: 12 }}>
@@ -1251,19 +1563,39 @@ function SessionList({
           New
         </button>
       </div>
-      {sessions.map((session) => (
-        <button
-          key={session.id}
-          className={`session-item ${session.id === activeId ? "active" : ""}`}
-          onClick={() => onSelect(session.id)}
-        >
-          <div>{session.title}</div>
-          <div className="muted">{session.directory}</div>
-          <div className="status">
-            <i className={`dot ${session.status}`} />
-            {statusText(session.status)}
+      <input
+        className="session-search"
+        value={query}
+        onChange={(event) => onQuery(event.target.value)}
+        placeholder="Search sessions"
+        aria-label="Search sessions"
+      />
+      {filtered.map((session) => (
+        <div key={session.id} className={`session-item ${session.id === activeId ? "active" : ""}`}>
+          <button type="button" className="session-main" onClick={() => onSelect(session.id)}>
+            <div>{session.title}</div>
+            <div className="muted">{session.directory}</div>
+            <div className="status">
+              <i className={`dot ${session.status}`} />
+              {statusText(session.status)}
+            </div>
+          </button>
+          <div className="session-actions">
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                const title = window.prompt("Rename session", session.title);
+                if (title) onRename(session.id, title);
+              }}
+            >
+              Rename
+            </button>
+            <button type="button" className="danger" onClick={() => onDelete(session.id)}>
+              Delete
+            </button>
           </div>
-        </button>
+        </div>
       ))}
     </>
   );
@@ -1298,9 +1630,21 @@ function attachRoute(messages: ChatMessage[], routed: RoutedModel): ChatMessage[
 function MessageBubble({
   message,
   mediaUrl,
+  fileUrl,
+  uploadUrl,
+  onCopy,
+  onRetry,
+  onEdit,
+  onOpenImage,
 }: {
   message: ChatMessage;
   mediaUrl: (absPath: string) => string;
+  fileUrl: (absPath: string, download?: boolean) => string;
+  uploadUrl: (uploadId: string) => string;
+  onCopy: (value: string) => void;
+  onRetry: () => void;
+  onEdit: () => void;
+  onOpenImage: (src: string) => void;
 }) {
   const assistantText = [message.text, ...(message.parts ?? []).map((part) => part.text ?? "")].join("\n");
   const markdownLinked = new Set(
@@ -1310,11 +1654,21 @@ function MessageBubble({
   );
   const previewPaths =
     message.role === "assistant" ? extractLocalImagePaths(assistantText).filter((item) => !markdownLinked.has(item)) : [];
+  const artifacts = message.role === "assistant" ? extractArtifactPaths(assistantText) : [];
   return (
     <article className={`bubble ${message.role}`}>
       {message.routed ? <RoutePill routed={message.routed} /> : null}
       {message.role === "user" || message.role === "system" ? (
-        <div>{message.text}</div>
+        <>
+          <AttachmentList
+            attachments={message.attachments ?? []}
+            mediaUrl={mediaUrl}
+            fileUrl={fileUrl}
+            uploadUrl={uploadUrl}
+            onOpenImage={onOpenImage}
+          />
+          {message.text ? <div>{message.text}</div> : null}
+        </>
       ) : (
         <>
           {(message.parts?.length ? message.parts : [{ type: "text", text: message.text } as ChatPart]).map((part, index) =>
@@ -1328,6 +1682,16 @@ function MessageBubble({
             ) : (
               <div
                 key={index}
+                onClick={(event) => {
+                  const button = (event.target as HTMLElement).closest(".code-copy");
+                  if (!button) return;
+                  const code = button.parentElement?.querySelector("pre")?.textContent ?? "";
+                  onCopy(code);
+                  button.textContent = "Copied";
+                  window.setTimeout(() => {
+                    button.textContent = "Copy";
+                  }, 1200);
+                }}
                 dangerouslySetInnerHTML={{
                   __html: rewriteRenderedMedia(
                     renderMarkdown(rewriteMarkdownMedia(part.text || message.text, mediaUrl)),
@@ -1338,25 +1702,174 @@ function MessageBubble({
             ),
           )}
           {previewPaths.map((absPath) => (
-            <InlineMedia key={absPath} src={mediaUrl(absPath)} alt={absPath} />
+            <InlineMedia key={absPath} src={mediaUrl(absPath)} alt={absPath} onOpen={onOpenImage} />
           ))}
+          {artifacts
+            .filter((item) => !previewPaths.includes(item))
+            .map((absPath) => (
+              <ArtifactCard key={absPath} path={absPath} href={fileUrl(absPath, true)} preview={fileUrl(absPath)} />
+            ))}
         </>
       )}
+      {message.role !== "system" ? (
+        <div className="msg-actions">
+          <button type="button" className="ghost" onClick={() => onCopy(message.text)}>
+            Copy
+          </button>
+          {message.role === "assistant" ? (
+            <button type="button" className="ghost" onClick={onRetry}>
+              Retry
+            </button>
+          ) : null}
+          {message.role === "user" ? (
+            <button type="button" className="ghost" onClick={onEdit}>
+              Edit
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </article>
   );
 }
 
-function InlineMedia({ src, alt }: { src: string; alt: string }) {
+function AttachmentList({
+  attachments,
+  mediaUrl,
+  fileUrl,
+  uploadUrl,
+  onOpenImage,
+}: {
+  attachments: ChatAttachment[];
+  mediaUrl: (absPath: string) => string;
+  fileUrl: (absPath: string, download?: boolean) => string;
+  uploadUrl: (uploadId: string) => string;
+  onOpenImage: (src: string) => void;
+}) {
+  if (!attachments.length) return null;
+  return (
+    <div className="attach-list">
+      {attachments.map((item, index) => {
+        const src =
+          item.previewUrl ||
+          (item.id ? uploadUrl(item.id) : "") ||
+          (item.path ? (isImageAttachment(item) ? mediaUrl(item.path) : fileUrl(item.path)) : "");
+        if (isImageAttachment(item) && src) {
+          return (
+            <button key={`${item.name}-${index}`} type="button" className="attach-image" onClick={() => onOpenImage(src)}>
+              <img src={src} alt={item.name} />
+            </button>
+          );
+        }
+        return (
+          <a
+            key={`${item.name}-${index}`}
+            className="attach-chip"
+            href={item.path ? fileUrl(item.path, true) : src || undefined}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <span className="attach-ext">{(item.kind ?? "file").toString().toUpperCase()}</span>
+            <span>
+              <strong>{item.name}</strong>
+              <em>
+                {formatBytes(item.size)} {item.mime ? `· ${item.mime}` : ""}
+              </em>
+            </span>
+          </a>
+        );
+      })}
+    </div>
+  );
+}
+
+function ArtifactCard({ path, href, preview }: { path: string; href: string; preview: string }) {
+  const name = path.split("/").at(-1) ?? path;
+  return (
+    <a className="artifact-card" href={href} target="_blank" rel="noreferrer">
+      <span className="attach-ext">{name.split(".").at(-1)?.toUpperCase()}</span>
+      <span>
+        <strong>{name}</strong>
+        <em>{path}</em>
+      </span>
+      <span className="muted">Download</span>
+      <span className="sr-only">{preview}</span>
+    </a>
+  );
+}
+
+function FilesDrawer({
+  messages,
+  fileUrl,
+  mediaUrl,
+  onOpenImage,
+}: {
+  messages: ChatMessage[];
+  fileUrl: (absPath: string, download?: boolean) => string;
+  mediaUrl: (absPath: string) => string;
+  onOpenImage: (src: string) => void;
+}) {
+  const items = messages.flatMap((message) => [
+    ...(message.attachments ?? []).map((item) => ({
+      name: item.name,
+      path: item.path,
+      previewUrl: item.previewUrl,
+      kind: item.kind,
+    })),
+    ...extractArtifactPaths([message.text, ...(message.parts ?? []).map((part) => part.text ?? "")].join("\n")).map((item) => ({
+      name: item.split("/").at(-1) ?? item,
+      path: item,
+      previewUrl: undefined as string | undefined,
+      kind: /\.(png|jpe?g|webp|gif)$/i.test(item) ? "image" : "file",
+    })),
+  ]);
+  if (!items.length) return <p className="muted">No files in this session yet. Attach a PDF or photo, or wait for the agent to create one.</p>;
+  return (
+    <div className="files-list">
+      {items.map((item, index) => {
+        const image = item.kind === "image" || /\.(png|jpe?g|webp|gif)$/i.test(item.name);
+        const src = item.previewUrl || (item.path ? (image ? mediaUrl(item.path) : fileUrl(item.path)) : "");
+        return (
+          <div key={`${item.name}-${index}`} className="artifact-card">
+            {image && src ? (
+              <button type="button" className="attach-image" onClick={() => onOpenImage(src)}>
+                <img src={src} alt={item.name} />
+              </button>
+            ) : (
+              <span className="attach-ext">{item.name.split(".").at(-1)?.toUpperCase()}</span>
+            )}
+            <span>
+              <strong>{item.name}</strong>
+              <em>{item.path}</em>
+            </span>
+            {item.path ? (
+              <a href={fileUrl(item.path, true)} target="_blank" rel="noreferrer">
+                Download
+              </a>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function InlineMedia({ src, alt, onOpen }: { src: string; alt: string; onOpen?: (src: string) => void }) {
   const [hidden, setHidden] = useState(false);
   if (hidden) return null;
-  return <img className="inline-media" src={src} alt={alt} onError={() => setHidden(true)} />;
+  return (
+    <button type="button" className="inline-media-btn" onClick={() => onOpen?.(src)}>
+      <img className="inline-media" src={src} alt={alt} onError={() => setHidden(true)} />
+    </button>
+  );
 }
 
 function ToolBlock({ tool }: { tool: ToolActivity }) {
+  const mark = tool.status === "running" ? "…" : tool.status === "error" ? "!" : "✓";
   return (
-    <details className="tool">
+    <details className={`tool ${tool.status}`} open={tool.status === "running"}>
       <summary>
-        <span className="kind">{tool.kind}</span>
+        <span className={`tool-status ${tool.status}`}>{mark}</span>
+        <span className="kind">{tool.name || tool.kind}</span>
         <span>{tool.summary}</span>
         <span className="muted">{tool.status}</span>
       </summary>

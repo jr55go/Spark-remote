@@ -5,7 +5,9 @@ export const OLLAMA_CAPABILITY_TTL_MS = 60_000;
 export interface OllamaShowInfo {
   name: string;
   capabilities: string[];
+  families: string[];
   supportsTools?: boolean;
+  supportsVision?: boolean;
 }
 
 interface CacheEntry {
@@ -21,11 +23,33 @@ export function clearOllamaCapabilityCache() {
 
 export function parseOllamaShow(name: string, payload: unknown): OllamaShowInfo {
   const capabilities = extractCapabilities(payload);
+  const families = extractFamilies(payload);
+  const vision = capabilities.includes("vision") || families.some((family) => /clip|mllama|vision/.test(family));
   return {
     name,
     capabilities,
+    families,
     ...(capabilities.length ? { supportsTools: capabilities.includes("tools") } : {}),
+    ...(capabilities.length || families.length ? { supportsVision: vision || looksLikeVisionModel({ id: name, name }) } : {}),
   };
+}
+
+export function looksLikeVisionModel(model: { id?: string; name?: string; modelID?: string }): boolean {
+  const hay = `${model.id ?? ""} ${model.modelID ?? ""} ${model.name ?? ""}`.toLowerCase();
+  return /llava|bakllava|moondream|minicpm-v|qwen2(\.5)?-vl|qwen3-vl|llama3\.2-vision|gemma3|gemma4|gemma-4|gemma 4|vision/.test(
+    hay,
+  );
+}
+
+export function modelSupportsVision(model: {
+  id?: string;
+  name?: string;
+  modelID?: string;
+  supportsVision?: boolean;
+}): boolean {
+  if (model.supportsVision === true) return true;
+  if (model.supportsVision === false) return false;
+  return looksLikeVisionModel(model);
 }
 
 export function looksLikeNonToolModel(model: { id?: string; name?: string; modelID?: string }): boolean {
@@ -54,12 +78,19 @@ export async function inspectOllamaModel(
   if (cached && cached.expiresAt > now) return cached.value;
 
   const payload = await postShow(base, name);
-  const value = payload ? parseOllamaShow(name, payload) : { name, capabilities: [] };
+  const value = payload ? parseOllamaShow(name, payload) : { name, capabilities: [], families: [] };
   cache.set(key, { expiresAt: now + OLLAMA_CAPABILITY_TTL_MS, value });
   return value;
 }
 
 export async function annotateModelsWithToolSupport(
+  models: ModelInfo[],
+  ollamaUrl: string,
+): Promise<ModelInfo[]> {
+  return annotateModelsWithCapabilities(models, ollamaUrl);
+}
+
+export async function annotateModelsWithCapabilities(
   models: ModelInfo[],
   ollamaUrl: string,
 ): Promise<ModelInfo[]> {
@@ -73,12 +104,18 @@ export async function annotateModelsWithToolSupport(
   const byKey = new Map(inspections);
 
   return models.map((model) => {
-    if (model.providerID !== "ollama") return model;
-    const info = byKey.get(modelKey(model));
-    if (!info || info.supportsTools === undefined) {
-      return looksLikeNonToolModel(model) ? { ...model, supportsTools: false } : model;
+    if (model.providerID !== "ollama") {
+      return looksLikeVisionModel(model) ? { ...model, supportsVision: true } : model;
     }
-    return { ...model, supportsTools: info.supportsTools };
+    const info = byKey.get(modelKey(model));
+    const supportsTools =
+      info?.supportsTools ?? (looksLikeNonToolModel(model) ? false : model.supportsTools);
+    const supportsVision = info?.supportsVision ?? looksLikeVisionModel(model);
+    return {
+      ...model,
+      ...(supportsTools === undefined ? {} : { supportsTools }),
+      supportsVision,
+    };
   });
 }
 
@@ -92,6 +129,16 @@ function extractCapabilities(payload: unknown): string[] {
   const raw = record.capabilities ?? record.capability;
   if (!Array.isArray(raw)) return [];
   return raw.map((item) => String(item).toLowerCase()).filter(Boolean);
+}
+
+function extractFamilies(payload: unknown): string[] {
+  if (!payload || typeof payload !== "object") return [];
+  const record = payload as Record<string, unknown>;
+  const details = record.details && typeof record.details === "object" ? (record.details as Record<string, unknown>) : {};
+  const raw = details.families ?? record.families ?? details.family ?? record.family;
+  if (Array.isArray(raw)) return raw.map((item) => String(item).toLowerCase()).filter(Boolean);
+  if (typeof raw === "string" && raw.trim()) return [raw.trim().toLowerCase()];
+  return [];
 }
 
 async function postShow(base: string, name: string): Promise<unknown> {

@@ -15,6 +15,7 @@ export interface ModelInfo {
   name: string;
   enabled?: boolean;
   supportsTools?: boolean;
+  supportsVision?: boolean;
 }
 
 export interface AgentInfo {
@@ -60,12 +61,22 @@ export interface ChatPart {
   tool?: ToolActivity;
 }
 
+export interface ChatAttachment {
+  id?: string;
+  name: string;
+  mime?: string;
+  size?: number;
+  path?: string;
+  kind?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
   createdAt: number;
   parts?: ChatPart[];
+  attachments?: ChatAttachment[];
 }
 
 export interface PermissionCard {
@@ -98,7 +109,7 @@ export type BridgeEvent =
       sessionID: string;
       providerID: string;
       id: string;
-      category: "coding" | "reasoning" | "quick" | "chat" | "media";
+      category: "coding" | "reasoning" | "quick" | "chat" | "media" | "vision";
       reason: string;
       label?: string;
     };

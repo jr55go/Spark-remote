@@ -45,7 +45,7 @@ function parseJson(scriptArgs: string[]): Array<Record<string, unknown>> {
 }
 
 describe("installStarterSkillPack", () => {
-  it("installs all 7 starter skills and marks search.py executable", () => {
+  it("installs all starter skills and marks search.py executable", () => {
     const targetDir = fs.mkdtempSync(path.join(os.tmpdir(), "spark-skills-pack-"));
     const result = installStarterSkillPack({ sourceDir: packDir, targetDir, overwrite: false });
     expect(result.missingSource).toBe(false);

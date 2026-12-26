@@ -312,6 +312,168 @@ button {
   z-index: 3;
 }
 
+.files-btn {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.session-search {
+  width: 100%;
+  min-height: 40px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  padding: 0 12px;
+  font-size: 16px;
+}
+
+.session-item {
+  display: grid;
+  gap: 8px;
+}
+
+.session-main {
+  width: 100%;
+  text-align: left;
+  padding: 0;
+}
+
+.session-actions, .msg-actions, .starter-chips, .attach-preview, .attach-menu, .attach-list, .files-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.starter-chips { justify-content: center; }
+
+.attach-chip, .artifact-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  color: inherit;
+  text-decoration: none;
+}
+
+.attach-chip img, .attach-image img, .lightbox img {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+
+.attach-chip span, .artifact-card span {
+  display: grid;
+  min-width: 0;
+}
+
+.attach-chip strong, .artifact-card strong, .attach-chip em, .artifact-card em {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attach-chip em, .artifact-card em {
+  color: var(--muted);
+  font-style: normal;
+  font-size: 11px;
+}
+
+.attach-ext {
+  min-width: 42px;
+  text-align: center;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--mint);
+}
+
+.attach-image {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.attach-image img, .bubble.user img {
+  width: min(220px, 100%);
+  height: auto;
+  max-height: 220px;
+  object-fit: contain;
+}
+
+.attach-menu button {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+}
+
+.sr-file {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+
+.listening {
+  color: var(--rose);
+  border-color: var(--rose);
+}
+
+.code-wrap {
+  position: relative;
+}
+
+.code-copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  font-size: 11px;
+}
+
+.tool-status {
+  width: 18px;
+  text-align: center;
+  color: var(--mint);
+}
+
+.tool-status.running { color: var(--blue); }
+.tool-status.error { color: var(--rose); }
+
+.msg-actions .ghost {
+  min-height: 32px;
+  font-size: 12px;
+}
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(0, 0, 0, 0.82);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.lightbox img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+}
+
 .composer textarea {
   width: 100%;
   min-height: 52px;
@@ -752,4 +914,6 @@ button {
   .hide-mobile { display: none !important; }
   .topbar .status { max-width: 22vw; }
   .ram-chip { padding: 0 8px; }
+  .files-btn { padding: 0 8px; min-height: 32px; }
+  .brand strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
