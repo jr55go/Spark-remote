@@ -29,9 +29,13 @@ Prefer the local web-search helper:
 python3 ~/.config/opencode/skills/web-search/search.py --ollama "qwen coder"
 python3 ~/.config/opencode/skills/web-search/search.py --hf "flux.1-schnell"
 python3 ~/.config/opencode/skills/web-search/search.py --github "wan video comfyui"
-python3 ~/.config/opencode/skills/web-search/search.py "ollama library qwen coder"
+python3 ~/.config/opencode/skills/web-search/search.py --hn "wan video model"
+python3 ~/.config/opencode/skills/web-search/search.py --wiki "FLUX.1"
+python3 ~/.config/opencode/skills/web-search/search.py "best open source video generation models"
 python3 ~/.config/opencode/skills/web-search/search.py --fetch "https://ollama.com/library"
 ```
+
+For full local Google/DDG/Brave web search, start SearXNG once with `scripts/setup-searxng.sh`, then search normally or with `--searxng "http://127.0.0.1:8888"`.
 
 Hugging Face API (no key required for public models):
 

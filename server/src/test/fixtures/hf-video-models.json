@@ -1,0 +1,23 @@
+[
+  {
+    "id": "QuantStack/Wan2.2-TI2V-5B-GGUF",
+    "likes": 288,
+    "downloads": 1027715,
+    "pipeline_tag": "text-to-video",
+    "modelId": "QuantStack/Wan2.2-TI2V-5B-GGUF"
+  },
+  {
+    "id": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
+    "likes": 186,
+    "downloads": 406862,
+    "pipeline_tag": "text-to-video",
+    "modelId": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
+  },
+  {
+    "id": "genmo/mochi-1-preview",
+    "likes": 940,
+    "downloads": 120000,
+    "pipeline_tag": "text-to-video",
+    "modelId": "genmo/mochi-1-preview"
+  }
+]

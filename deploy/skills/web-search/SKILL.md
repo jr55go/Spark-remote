@@ -23,21 +23,45 @@ JSON output:
 python3 ~/.config/opencode/skills/web-search/search.py --json "ollama flux schnell"
 ```
 
-The helper uses only the Python standard library. It tries optional `TAVILY_API_KEY` or `BRAVE_API_KEY` if those variables are set, then Bing RSS, then DuckDuckGo HTML/Lite. DuckDuckGo HTTP 202 bot-challenge pages are treated as blocked and skipped. No pip packages are required.
+The helper uses only the Python standard library. Search priority:
 
-## Search models and repositories
+1. `TAVILY_API_KEY` or `BRAVE_API_KEY` if those variables are set.
+2. Local SearXNG at `SEARXNG_URL` (default `http://127.0.0.1:8888`) when it is reachable.
+3. Structured public APIs: Hugging Face, GitHub, and Hacker News for AI/ML model queries; Hacker News, Wikipedia, and GitHub for general or tech queries.
+
+No pip packages are required. Do not scrape Bing or DuckDuckGo HTML/RSS.
+
+## Local SearXNG (full web search)
+
+On the DGX Spark, start a loopback-only SearXNG container:
+
+```bash
+scripts/setup-searxng.sh
+```
+
+Then search normally, or point at the instance explicitly:
+
+```bash
+python3 ~/.config/opencode/skills/web-search/search.py --searxng "http://127.0.0.1:8888" "dgx spark unified memory"
+```
+
+## Search models, repositories, and articles
 
 ```bash
 python3 ~/.config/opencode/skills/web-search/search.py --hf "flux schnell"
 python3 ~/.config/opencode/skills/web-search/search.py --github "comfyui wan video"
 python3 ~/.config/opencode/skills/web-search/search.py --ollama "qwen coder"
+python3 ~/.config/opencode/skills/web-search/search.py --hn "wan video model"
+python3 ~/.config/opencode/skills/web-search/search.py --wiki "DGX Spark"
 ```
 
 - `--hf` prints Hugging Face model ID, downloads, likes, pipeline tag, and URL.
 - `--github` prints repository `full_name`, stars, description, and URL.
 - `--ollama` prints matching Ollama library slugs, summaries, and URLs.
+- `--hn` prints Hacker News titles, points, and URLs.
+- `--wiki` prints Wikipedia titles, snippets, and URLs.
 
-These three commands need network access and no API key.
+These commands need network access and no API key.
 
 ## Fetch a page as clean text
 
@@ -52,11 +76,13 @@ Use `--fetch` after search when a snippet is not enough. Quote the URL.
 1. Search with a specific query.
 2. Open the best 1–3 URLs with `--fetch`.
 3. Answer from those pages. Cite the URLs you actually read.
-4. If general web search fails, retry with a shorter query. Bing RSS is the primary keyless backend; DuckDuckGo is the fallback.
+4. If keyless search prints the SearXNG tip, run `scripts/setup-searxng.sh` for full local Google/DDG/Brave results.
 
 ## Offline parse check
 
 ```bash
-python3 ~/.config/opencode/skills/web-search/search.py --parse-html /tmp/ddg.html
-python3 ~/.config/opencode/skills/web-search/search.py --parse-rss /tmp/bing.rss
+python3 ~/.config/opencode/skills/web-search/search.py --parse-searxng /tmp/searxng.json
+python3 ~/.config/opencode/skills/web-search/search.py --parse-hn /tmp/hn.json
+python3 ~/.config/opencode/skills/web-search/search.py --parse-wiki /tmp/wiki.json
+python3 ~/.config/opencode/skills/web-search/search.py --parse-hf /tmp/hf-models.json
 ```

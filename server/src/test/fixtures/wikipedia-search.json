@@ -1,0 +1,16 @@
+{
+  "query": {
+    "search": [
+      {
+        "title": "Nvidia DGX",
+        "pageid": 50858569,
+        "snippet": "NVIDIA DGX Spark: AI Supercomputer on Your Desk with <span class=\"searchmatch\">128 GB</span> of unified memory."
+      },
+      {
+        "title": "Nvidia RTX Spark",
+        "pageid": 82949513,
+        "snippet": "Project DIGITS, later renamed DGX Spark, a compact AI-oriented computer."
+      }
+    ]
+  }
+}

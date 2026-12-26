@@ -27,6 +27,9 @@ export const KNOWN_STOCK_HASHES = new Set([
   "98d596261187dd2a9eb19ffc2de2296fea06c4faa73149149a854d003b2edd5f", // skill-builder/SKILL.md
   "157df50a5b9205c4d10c0c9f3c41109276d2f512622e6f501f8fe3662880adad", // web-search/SKILL.md
   "70b28b778bfd964726fb07af783e679dc95ef5bd2d6fd83aa028c69a4f40be4c", // web-search/search.py
+  "474cc13432ad16a219c6eac61f866a048202435ac2e0afe173f9236cde1a96f2", // web-search/SKILL.md (Bing RSS pack)
+  "791ac2a45231d040541c42303db6a39ce562ff6e731bd73c6cf105fda20a0e3a", // web-search/search.py (Bing RSS pack)
+  "c6631359f200c119cdffd9759ca2f27b43d35b348a6fb9a3b71e10d5db5850b0", // model-manager/SKILL.md (Bing RSS pack)
 ]);
 
 export interface InstallStarterSkillPackOptions {
@@ -79,6 +82,17 @@ export function isLegacyV1SearchPy(relativePath: string, content: string): boole
     content.includes("SparkRemote/1.0") &&
     content.includes("DDG_HTML") &&
     !content.includes("format=rss")
+  );
+}
+
+export function isStockBingRssSearchPy(relativePath: string, content: string): boolean {
+  const normalized = relativePath.replace(/\\/g, "/");
+  return (
+    normalized === "web-search/search.py" &&
+    content.includes("SparkRemote/1.1") &&
+    content.includes("BING_RSS") &&
+    content.includes("format=rss") &&
+    content.includes("search_duckduckgo")
   );
 }
 
@@ -150,7 +164,8 @@ function shouldReplaceStarterFile(
   if (manifest[manifestKey] && currentHash === manifest[manifestKey]) return true;
   if (KNOWN_STOCK_HASHES.has(currentHash)) return true;
   try {
-    return isLegacyV1SearchPy(manifestKey, fs.readFileSync(targetPath, "utf8"));
+    const content = fs.readFileSync(targetPath, "utf8");
+    return isLegacyV1SearchPy(manifestKey, content) || isStockBingRssSearchPy(manifestKey, content);
   } catch {
     return false;
   }
