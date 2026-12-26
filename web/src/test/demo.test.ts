@@ -92,6 +92,16 @@ describe("demo library", () => {
   });
 });
 
+describe("media paths", () => {
+  it("extracts local image paths and rewrites them for the media endpoint", async () => {
+    const { extractLocalImagePaths, rewriteMarkdownMedia } = await import("../media");
+    expect(extractLocalImagePaths("Saved /tmp/opencode/dog_image.png")).toEqual(["/tmp/opencode/dog_image.png"]);
+    expect(rewriteMarkdownMedia("![dog](/tmp/opencode/dog_image.png)", (abs) => `/api/media?path=${abs}`)).toContain(
+      "/api/media?path=/tmp/opencode/dog_image.png",
+    );
+  });
+});
+
 describe("markdown", () => {
   it("renders fenced code and strips script tags", () => {
     const html = renderMarkdown("Hello **spark**\n\n```ts\nconst x = 1\n```\n<script>alert(1)</script>");

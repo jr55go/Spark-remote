@@ -245,6 +245,14 @@ button {
 .bubble p { margin: 0 0 0.6em; }
 .bubble p:last-child { margin: 0; }
 
+.bubble img, .inline-media {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 12px;
+  margin-top: 8px;
+}
+
 .tool, .approval {
   border: 1px solid var(--line);
   background: var(--bg-soft);

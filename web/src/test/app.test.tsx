@@ -1,17 +1,23 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { FakeEventSource } from "./setup";
 
 describe("Spark Remote UI", () => {
   beforeEach(() => {
     localStorage.clear();
+    FakeEventSource.instances = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
         throw new Error("offline");
       }),
     );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it("opens in demo mode and shows sessions", async () => {
@@ -256,6 +262,72 @@ describe("Spark Remote UI", () => {
     expect(await screen.findAllByText(/OpenCode request timed out/)).toHaveLength(2);
     expect(screen.queryByText(/Thinking…/)).not.toBeInTheDocument();
   });
+
+  it("clears the waiting banner on first token and on completion", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    stubLiveBridge({
+      messages: [],
+    });
+
+    render(<App />);
+    expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText("Message the agent"), "hello there friend");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText(/Thinking… \d+s/)).toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(25000);
+    });
+    expect(await screen.findByText(/Still waiting for the first token/)).toBeInTheDocument();
+
+    await act(async () => {
+      FakeEventSource.instances.at(-1)?.emit({
+        type: "text.delta",
+        sessionID: "ses_live",
+        messageID: "msg_live",
+        delta: "Hello from the model",
+      });
+    });
+    expect(screen.queryByText(/Still waiting for the first token/)).not.toBeInTheDocument();
+    expect(screen.getByText("Hello from the model")).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText("Message the agent"), "second turn please");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await act(async () => {
+      vi.advanceTimersByTime(25000);
+    });
+    expect(await screen.findByText(/Still waiting for the first token/)).toBeInTheDocument();
+    await act(async () => {
+      FakeEventSource.instances.at(-1)?.emit({
+        type: "session.status",
+        sessionID: "ses_live",
+        status: "completed",
+      });
+    });
+    expect(screen.queryByText(/Still waiting for the first token/)).not.toBeInTheDocument();
+    expect(screen.getAllByText("Completed").length).toBeGreaterThan(0);
+  });
+
+  it("renders an inline preview for a local generated image path", async () => {
+    stubLiveBridge({
+      messages: [
+        {
+          id: "msg_img",
+          role: "assistant",
+          text: "Saved the dog image to /tmp/opencode/dog_image.png",
+          createdAt: 2,
+          parts: [{ type: "text", text: "Saved the dog image to /tmp/opencode/dog_image.png" }],
+        },
+      ],
+    });
+
+    render(<App />);
+    expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
+    const preview = await screen.findByRole("img", { name: "/tmp/opencode/dog_image.png" });
+    expect(preview).toHaveAttribute("src", expect.stringContaining("/api/media?path="));
+    expect(preview.getAttribute("src")).toContain(encodeURIComponent("/tmp/opencode/dog_image.png"));
+  });
 });
 
 function jsonResponse(body: unknown, status = 200) {
@@ -263,4 +335,50 @@ function jsonResponse(body: unknown, status = 200) {
     status,
     headers: { "content-type": "application/json" },
   });
+}
+
+function stubLiveBridge(options: { messages: unknown[] }) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/health")) {
+        return jsonResponse({
+          ok: true,
+          bridge: { ok: true, version: "1.0.0", host: "127.0.0.1", port: 8787, authRequired: false },
+          opencode: { reachable: true, url: "http://127.0.0.1:4096", version: "2.6.7" },
+          memory: { totalBytes: 128 * 1024 ** 3, usedBytes: 40 * 1024 ** 3, availableBytes: 88 * 1024 ** 3, usedPercent: 31.3 },
+          vllm: { reachable: false, url: "http://127.0.0.1:8000" },
+          ollama: { reachable: true, url: "http://127.0.0.1:11434", models: ["qwen3-coder"], loaded: [] },
+        });
+      }
+      if (url.endsWith("/api/sessions") && method === "GET") {
+        return jsonResponse({
+          sessions: [
+            {
+              id: "ses_live",
+              title: "spark-remote",
+              directory: "/home/spark/src/spark-remote",
+              status: "idle",
+              createdAt: 1,
+              updatedAt: 1,
+              model: { id: "qwen3-coder", providerID: "ollama" },
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/api/models")) {
+        return jsonResponse({
+          models: [{ id: "qwen3-coder", modelID: "qwen3-coder", providerID: "ollama", name: "Qwen3 Coder" }],
+        });
+      }
+      if (url.includes("/api/skills")) return jsonResponse({ skills: [], catalogs: [], sources: [] });
+      if (url.includes("/api/automations")) return jsonResponse({ automations: [], via: "rest" });
+      if (url.includes("/messages")) return jsonResponse({ messages: options.messages });
+      if (url.includes("/permissions")) return jsonResponse({ permissions: [] });
+      if (url.includes("/prompt") && method === "POST") return jsonResponse({ ok: true });
+      throw new Error(`unexpected ${method} ${url}`);
+    }),
+  );
 }

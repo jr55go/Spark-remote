@@ -4,12 +4,20 @@ if (!HTMLElement.prototype.scrollIntoView) {
   HTMLElement.prototype.scrollIntoView = () => undefined;
 }
 
-if (!("EventSource" in globalThis)) {
-  class FakeEventSource {
-    onmessage: ((event: MessageEvent) => void) | null = null;
-    onerror: (() => void) | null = null;
-    close() {}
+export class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  url: string;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(url: string) {
+    this.url = url;
+    FakeEventSource.instances.push(this);
   }
-  // jsdom does not ship EventSource.
-  (globalThis as unknown as { EventSource: typeof FakeEventSource }).EventSource = FakeEventSource;
+  emit(data: unknown) {
+    this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent);
+  }
+  close() {}
 }
+
+FakeEventSource.instances = [];
+(globalThis as unknown as { EventSource: typeof FakeEventSource }).EventSource = FakeEventSource;

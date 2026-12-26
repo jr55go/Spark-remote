@@ -44,11 +44,13 @@ export function chooseDemoAutoModel(
     category,
     label: picked.id,
     reason: fallback
-      ? category === "coding"
+      ? category === "coding" || category === "media"
         ? "Using lighter coder model because RAM is tight"
         : `Using a lighter model because RAM is tight (${ram})`
       : category === "coding"
         ? `Best local coding model (${ram})`
+        : category === "media"
+          ? `Best local tool-capable model for media generation (${ram})`
         : category === "reasoning"
           ? `Best local reasoning model (${ram})`
           : category === "quick"
@@ -63,6 +65,11 @@ function classifyDemoTask(text: string, mode: AgentMode): TaskCategory {
   const code = /\b(code|coding|build|fix|debug|script|repo|file|files|terminal|deploy|api|html|css|python|bash)\b/i.test(trimmed);
   const action = /\b(add|make|create|write|change|update|implement|run|install|edit|generate)\b/i.test(trimmed);
   const reasoning = /\b(plan|architecture|design|compare|analyze|strategy|why)\b/i.test(trimmed);
+  const media =
+    /\b(create|generate|make|draw|render|paint)\b/i.test(trimmed) &&
+    /\b(image|picture|photo|video|clip|animation)\b/i.test(trimmed) &&
+    !/\b(function|script|code|component|implement)\b/i.test(trimmed);
+  if (media) return "media";
   if (!code && !action && (words.length <= 5 || /^(hi|hello|thanks|thank you)\b/i.test(trimmed))) return "quick";
   if (/^why\b/i.test(trimmed)) return "reasoning";
   if (code || (mode === "build" && action)) return "coding";
@@ -73,7 +80,7 @@ function classifyDemoTask(text: string, mode: AgentMode): TaskCategory {
 function rankDemoModels(category: TaskCategory, models: ModelInfo[], text: string): ModelInfo[] {
   const hay = (model: ModelInfo) => `${model.id} ${model.name}`.toLowerCase();
   const match = (needles: string[]) => models.filter((model) => needles.some((needle) => hay(model).includes(needle)));
-  if (category === "coding") {
+  if (category === "coding" || category === "media") {
     return unique([
       ...match(["qwen3-coder-next"]),
       ...match(["qwen2.5-coder"]),
@@ -120,7 +127,7 @@ function canUseDemoModel(
 
 function isCloseDemoLoaded(category: TaskCategory, model: ModelInfo): boolean {
   const hay = `${model.id} ${model.name}`.toLowerCase();
-  if (category === "coding") return /coder|codestral|starcoder/.test(hay);
+  if (category === "coding" || category === "media") return /coder|codestral|starcoder/.test(hay);
   if (category === "quick") return demoSize(model) <= 8 * GB;
   if (category === "reasoning") return !/coder/.test(hay) && /deepseek-r1|gemma4|qwen3|nemotron/.test(hay);
   return false;

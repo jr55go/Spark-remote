@@ -98,7 +98,7 @@ export type BridgeEvent =
       sessionID: string;
       providerID: string;
       id: string;
-      category: "coding" | "reasoning" | "quick" | "chat";
+      category: "coding" | "reasoning" | "quick" | "chat" | "media";
       reason: string;
       label?: string;
     };

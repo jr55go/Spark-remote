@@ -44,7 +44,7 @@ export interface ChatPart {
   tool?: ToolActivity;
 }
 
-export type TaskCategory = "coding" | "reasoning" | "quick" | "chat";
+export type TaskCategory = "coding" | "reasoning" | "quick" | "chat" | "media";
 
 export interface RoutedModel {
   providerID: string;
