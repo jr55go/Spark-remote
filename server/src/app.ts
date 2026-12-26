@@ -348,11 +348,6 @@ export function createApp(deps: AppDeps) {
       let routed: AutoModelChoice | undefined;
       let model = req.body?.model;
       const session = normalizeSession(unwrapData(await client.request("GET", `/api/session/${sessionID}`)));
-      if (interrupt) {
-        abortInFlightPrompt(sessionPromptAborts, req.params.id);
-        await abortOpenCodeSession(client, sessionID);
-        await waitForSessionSettled(client, req.params.id, 1500);
-      }
       if (isAutoModel(model, req.body?.autoModel)) {
         const sticky = interrupt
           ? await reuseSessionModelForInterrupt(deps, config, client, session)
@@ -401,7 +396,7 @@ export function createApp(deps: AppDeps) {
       let payload: unknown;
       try {
         payload = await client.request("POST", `/api/session/${sessionID}/prompt`, {
-          body: { text: forwarded },
+          body: interrupt ? { text: forwarded, delivery: "steer" } : { text: forwarded },
           timeoutMs: 60000,
           signal: promptAbort.signal,
         });
@@ -833,37 +828,6 @@ function isIdleAbortError(error: unknown): boolean {
   return /idle|not running|already (stopped|aborted|interrupted)|nothing was running/i.test(error.message);
 }
 
-async function waitForSessionSettled(client: OpenCodeClient, sessionID: string, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  let delay = 50;
-  while (Date.now() < deadline) {
-    const settled = await sessionLooksSettled(client, sessionID);
-    if (settled) return;
-    await sleep(Math.min(delay, Math.max(0, deadline - Date.now())));
-    delay = Math.min(delay * 2, 250);
-  }
-}
-
-async function sessionLooksSettled(client: OpenCodeClient, sessionID: string): Promise<boolean> {
-  try {
-    const activePayload = await client.request<unknown>("GET", "/api/session/active");
-    const active = unwrapData<Record<string, unknown>>(activePayload) ?? {};
-    if (active && typeof active === "object" && sessionID in active && active[sessionID]) {
-      return false;
-    }
-  } catch {
-    // Fall through to the session document.
-  }
-  try {
-    const session = normalizeSession(
-      unwrapData(await client.request("GET", `/api/session/${encodeURIComponent(sessionID)}`)),
-    );
-    return session.status !== "running";
-  } catch {
-    return false;
-  }
-}
-
 async function reuseSessionModelForInterrupt(
   deps: AppDeps,
   config: BridgeConfig,
@@ -890,10 +854,6 @@ async function reuseSessionModelForInterrupt(
       : `Keeping the active session model ${match.id} for course correction instead of loading a second model.`,
     label: match.id,
   };
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function resolveMediaProbe(deps: AppDeps, config: BridgeConfig): Promise<MediaProbe> {

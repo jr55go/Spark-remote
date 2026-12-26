@@ -20,7 +20,7 @@ async function createSession(bridgeUrl: string, model?: { id: string; providerID
 }
 
 describe("prompt interrupt and abort", () => {
-  it("aborts the active run before prompting the same session when interrupt is true", async () => {
+  it("hands a mid-run steer to the active OpenCode session without aborting", async () => {
     const opencode = await startMockOpenCode();
     const bridge = await startBridge(opencode.url);
     closers.push(opencode.close, bridge.close);
@@ -32,6 +32,7 @@ describe("prompt interrupt and abort", () => {
       body: JSON.stringify({ text: "start a long job", mode: "build" }),
     }).then((res) => res.json());
     expect(first.ok).toBe(true);
+    expect(opencode.isRunning()).toBe(true);
 
     const steered = await fetch(`${bridge.url}/api/sessions/ses_test/prompt`, {
       method: "POST",
@@ -39,18 +40,21 @@ describe("prompt interrupt and abort", () => {
       body: JSON.stringify({ text: "stop that and write tests instead", mode: "build", interrupt: true }),
     }).then((res) => res.json());
     expect(steered.ok).toBe(true);
+    expect(steered.aborted).toBeUndefined();
     expect(opencode.prompts.at(-1)).toContain("stop that and write tests instead");
-    expect(opencode.interrupts).toContain("abort");
+    expect(opencode.promptBodies.at(-1)).toMatchObject({
+      text: "stop that and write tests instead",
+      delivery: "steer",
+    });
+    expect(opencode.interrupts).toEqual([]);
+    expect(opencode.isRunning()).toBe(true);
 
     const abortAt = opencode.calls.findIndex(
-      (call) => call.method === "POST" && call.path === "/api/session/ses_test/abort",
+      (call) =>
+        call.method === "POST" &&
+        (call.path === "/api/session/ses_test/abort" || call.path === "/api/session/ses_test/interrupt"),
     );
-    const promptIndexes = opencode.calls
-      .map((call, index) => ({ call, index }))
-      .filter((item) => item.call.method === "POST" && item.call.path === "/api/session/ses_test/prompt")
-      .map((item) => item.index);
-    expect(abortAt).toBeGreaterThan(promptIndexes[0] ?? -1);
-    expect(promptIndexes[1]).toBeGreaterThan(abortAt);
+    expect(abortAt).toBe(-1);
   });
 
   it("keeps Auto routing sticky to the session model on interrupt", async () => {
@@ -149,6 +153,47 @@ describe("prompt interrupt and abort", () => {
     expect(forwarded).toMatch(/FLUX\.1-schnell/);
     expect(forwarded).toMatch(/Wan2\.2/);
     expect(forwarded).toContain("download a video model that fits this machine");
+  });
+
+  it("keeps a hung first prompt alive while steer is delivered, then Stop still aborts", async () => {
+    const opencode = await startMockOpenCode({ hangPrompt: true });
+    const bridge = await startBridge(opencode.url);
+    closers.push(opencode.close, bridge.close);
+    await createSession(bridge.url);
+
+    const firstPromise = fetch(`${bridge.url}/api/sessions/ses_test/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "hang until stopped", mode: "build" }),
+    }).then((res) => res.json());
+
+    const started = Date.now();
+    while (!opencode.prompts.length && Date.now() - started < 2000) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(opencode.prompts).toHaveLength(1);
+
+    const steered = await fetch(`${bridge.url}/api/sessions/ses_test/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "focus on the failing test", mode: "build", interrupt: true }),
+    }).then((res) => res.json());
+    expect(steered.ok).toBe(true);
+    expect(opencode.promptBodies.at(-1)).toMatchObject({ delivery: "steer" });
+    expect(opencode.interrupts).toEqual([]);
+    expect(opencode.isRunning()).toBe(true);
+
+    const stopped = await fetch(`${bridge.url}/api/sessions/ses_test/abort`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    }).then((res) => res.json());
+    expect(stopped).toEqual({ ok: true, aborted: true });
+    expect(opencode.interrupts).toContain("abort");
+    expect(opencode.isRunning()).toBe(false);
+
+    const firstResult = await firstPromise;
+    expect(firstResult.ok).toBe(true);
   });
 
   it("returns aborted when Stop cancels an in-flight prompt fetch", async () => {

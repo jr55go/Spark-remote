@@ -137,6 +137,7 @@ The installed app uses the dark, one-handed layout: sessions, a unified Agent ch
 
 - **Sessions**: create a session against a folder on the Spark, then switch between concurrent projects.
 - **Agent**: the default unified workflow. Simple questions are answered directly. Research, inspect, build, and fix requests get a short plan, then tool use, verification, and a plain-English summary.
+- **Steer**: while a session is Running, send another message to guide the active OpenCode turn. The run stays active, Thinking and the chosen model stay visible, and Auto routing keeps the already-loaded session model. **Stop** still aborts the run.
 - **Read-only**: optional toggle that maps to OpenCode plan mode when you want zero edits or shell writes.
 - **Approvals**: when OpenCode asks to run a shell command or edit a sensitive file, Approve, Always, or Deny.
 - **Models**: **Auto (Best for task)** is the default. Spark Remote classifies each message and picks a local tool-capable model that fits the task and the Spark's free unified memory. Models that cannot call tools are tagged `(no tools)` in the picker. Use **Sync models** in Settings after pulling a new Ollama model.
