@@ -1,5 +1,6 @@
 import type { BridgeConfig } from "./config.js";
 import { parseOllamaPs, readMemoryStats } from "./health.js";
+import { detectMediaRequest } from "./media-capabilities.js";
 import { annotateModelsWithToolSupport, modelSupportsTools } from "./ollama-capabilities.js";
 import type { AgentMode, LoadedOllamaModel, ModelInfo } from "./types.js";
 
@@ -11,7 +12,7 @@ export const SMALL_MODEL_MAX_BYTES = 8 * 1024 ** 3;
 
 const GB = 1024 ** 3;
 
-export type TaskCategory = "coding" | "reasoning" | "quick" | "chat";
+export type TaskCategory = "coding" | "reasoning" | "quick" | "chat" | "media";
 
 export interface RouterModel {
   providerID: string;
@@ -75,6 +76,7 @@ export function classifyTask(text: string, mode: AgentMode): TaskCategory {
   if (!trimmed) return mode === "plan" ? "reasoning" : "coding";
 
   const words = trimmed.split(/\s+/).filter(Boolean);
+  if (detectMediaRequest(trimmed)) return "media";
   const hasCodeIntent = CODE_INTENT.test(trimmed) || CODE_FILE.test(trimmed) || /[{};=<>]/.test(trimmed);
   const isQuick =
     !hasCodeIntent &&
@@ -181,7 +183,7 @@ export function parseOllamaTags(payload: unknown): OllamaTagInfo[] {
 }
 
 function rankModels(category: TaskCategory, models: RouterModel[], text: string): RouterModel[] {
-  if (category === "coding") {
+  if (category === "coding" || category === "media") {
     return uniqueModels([
       ...matchNeedles(models, ["qwen3-coder-next"]),
       ...matchNeedles(models, ["qwen2.5-coder"]),
@@ -236,7 +238,9 @@ function explainChoice(input: {
   const usedFallback = Boolean(top && modelKey(top) !== modelKey(input.picked));
 
   if (usedFallback && top && !canFit(top, input.availableBytes) && !isLoaded(top, input.loaded)) {
-    if (input.category === "coding") return "Using lighter coder model because RAM is tight";
+    if (input.category === "coding" || input.category === "media") {
+      return "Using lighter coder model because RAM is tight";
+    }
     if (input.category === "reasoning") return "Using a lighter reasoning model because RAM is tight";
     return `Using a lighter model because RAM is tight (${ram})`;
   }
@@ -246,6 +250,7 @@ function explainChoice(input: {
   }
 
   if (input.category === "coding") return `Best local coding model (${ram})`;
+  if (input.category === "media") return `Best local tool-capable model for media generation (${ram})`;
   if (input.category === "reasoning") return `Best local reasoning model (${ram})`;
   if (input.category === "quick") return `Fast small model for a short message (${ram})`;
   return `Best local chat model (${ram})`;
@@ -291,7 +296,7 @@ function smallestFitting(
 }
 
 function isCloseLoadedMatch(category: TaskCategory, model: RouterModel): boolean {
-  if (category === "coding") return isCoderFamily(model);
+  if (category === "coding" || category === "media") return isCoderFamily(model);
   if (category === "quick") return estimateSizeBytes(model) <= SMALL_MODEL_MAX_BYTES;
   if (category === "reasoning") {
     const hay = haystack(model);

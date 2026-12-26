@@ -36,6 +36,8 @@ describe("classifyTask", () => {
     expect(classifyTask("Compare two database designs", "plan")).toBe("reasoning");
     expect(classifyTask("Why is the deploy stuck?", "build")).toBe("reasoning");
     expect(classifyTask("Write a friendly birthday note", "plan")).toBe("chat");
+    expect(classifyTask("create an image of a dog", "build")).toBe("media");
+    expect(classifyTask("make a video of waves", "build")).toBe("media");
   });
 });
 
@@ -159,6 +161,18 @@ describe("chooseAutoModel", () => {
     });
     expect(choice.category).toBe("quick");
     expect(choice.model.id).toBe("llama3.2:latest");
+  });
+
+  it("routes image generation to a tool-capable coder", () => {
+    const choice = chooseAutoModel({
+      text: "create an image of a dog",
+      mode: "build",
+      models: MODELS,
+      availableBytes: 100 * GB,
+    });
+    expect(choice.category).toBe("media");
+    expect(choice.model.id).toBe("qwen3-coder-next:latest");
+    expect(choice.reason).toMatch(/media generation/);
   });
 
   it("prefers gemma4 for everyday chat", () => {

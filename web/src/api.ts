@@ -156,4 +156,10 @@ export const api = {
     if (settings.token) url.searchParams.set("token", settings.token);
     return url.toString();
   },
+  mediaUrl: (settings: SettingsState, absPath: string) => {
+    const url = new URL(`${apiBase(settings) || window.location.origin}/api/media`, window.location.origin);
+    url.searchParams.set("path", absPath);
+    if (settings.token) url.searchParams.set("token", settings.token);
+    return url.toString();
+  },
 };

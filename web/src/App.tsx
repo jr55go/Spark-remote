@@ -4,6 +4,7 @@ import { AUTO_MODEL, isAutoModel, withAutoModel } from "./auto-route";
 import { AutomationsView } from "./AutomationsView";
 import { DemoEngine } from "./demo";
 import { renderMarkdown } from "./markdown";
+import { extractLocalImagePaths, localPathFromSrc, rewriteMarkdownMedia, rewriteRenderedMedia } from "./media";
 import { ensureNotificationPermission, notify } from "./notify";
 import { SkillsView } from "./SkillsView";
 import { speechSupported, startSpeech, type SpeechHandle } from "./speech";
@@ -33,6 +34,8 @@ import type {
 } from "./types";
 
 const demo = new DemoEngine();
+const WAITING_FOR_FIRST_TOKEN =
+  "Still waiting for the first token. A large local model may still be loading into unified memory — check the RAM chip if this stays quiet.";
 
 export default function App() {
   const [settings, setSettings] = useState<SettingsState>(() => loadSettings());
@@ -47,6 +50,7 @@ export default function App() {
   const [draft, setDraft] = useState("");
   const [agentMode, setAgentMode] = useState<AgentMode>("build");
   const [thinkingSince, setThinkingSince] = useState<number | null>(null);
+  const [slowFirstToken, setSlowFirstToken] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [sending, setSending] = useState(false);
   const [permission, setPermission] = useState<PermissionCard | null>(null);
@@ -102,13 +106,13 @@ export default function App() {
   }, [thinkingSince]);
 
   useEffect(() => {
-    if (!thinkingSince) return;
+    if (!thinkingSince) {
+      setSlowFirstToken(false);
+      return;
+    }
     const elapsed = now - thinkingSince;
     if (elapsed < 25000) return;
-    setError((current) =>
-      current ||
-      "Still waiting for the first token. A large local model may still be loading into unified memory — check the RAM chip if this stays quiet.",
-    );
+    setSlowFirstToken(true);
   }, [thinkingSince, now]);
 
   useEffect(() => {
@@ -177,6 +181,7 @@ export default function App() {
     setLastRoute(null);
     setMessages(first ? demo.getMessages(first.id) : []);
     setThinkingSince(null);
+    setSlowFirstToken(false);
     setSkills(demo.listSkills());
     setCatalogs([...demo.catalogs]);
     setAutomations(demo.listAutomations());
@@ -243,6 +248,7 @@ export default function App() {
 
   function stopThinking() {
     setThinkingSince(null);
+    setSlowFirstToken(false);
   }
 
   function handleEvent(event: BridgeEvent) {
@@ -388,7 +394,7 @@ export default function App() {
     activeIdRef.current = id;
     setSheet(null);
     setPermission(null);
-    setThinkingSince(null);
+    stopThinking();
     const session = sessions.find((item) => item.id === id);
     lastRouteRef.current = null;
     setLastRoute(null);
@@ -443,6 +449,7 @@ export default function App() {
     lastRouteRef.current = null;
     setLastRoute(null);
     setThinkingSince(Date.now());
+    setSlowFirstToken(false);
     setNow(Date.now());
     try {
       const session = await ensureSession();
@@ -455,7 +462,7 @@ export default function App() {
         }, selectedModel);
         setMessages([...demo.getMessages(session.id)]);
         setSessions(demo.listSessions());
-        setThinkingSince(null);
+        stopThinking();
         return;
       }
       setMessages((current) => [
@@ -476,7 +483,7 @@ export default function App() {
         setMessages((current) => attachRoute(current, routed));
       }
     } catch (err) {
-      setThinkingSince(null);
+      stopThinking();
       const message =
         err instanceof ApiError ? `${err.message}${err.hint ? `\n${err.hint}` : ""}` : "Could not send prompt.";
       setError(message);
@@ -733,12 +740,19 @@ export default function App() {
               Demo Mode is interactive and local. Connect a live bridge in Settings when OpenCode is running on the Spark.
             </div>
           ) : null}
+          {slowFirstToken && thinkingSince ? <div className="banner warn">{WAITING_FOR_FIRST_TOKEN}</div> : null}
           {error ? <div className="banner warn">{error}</div> : null}
           <div className="messages">
             {messages.length === 0 && !thinkingSince ? (
               <div className="empty">Ask a question, or tell the agent what to inspect, build, or fix.</div>
             ) : (
-              messages.map((message) => <MessageBubble key={message.id} message={message} />)
+              messages.map((message) => (
+                <MessageBubble
+                  key={message.id}
+                  message={message}
+                  mediaUrl={(absPath) => api.mediaUrl(settings, absPath)}
+                />
+              ))
             )}
             {lastRoute && thinkingSince ? <RoutePill routed={lastRoute} /> : null}
             {thinkingSince ? <ThinkingBubble startedAt={thinkingSince} now={now} /> : null}
@@ -787,7 +801,11 @@ export default function App() {
                 <button
                   type="button"
                   className="danger"
-                  onClick={() => (mode === "demo" ? demo.interrupt() : active && void api.interrupt(settings, active.id))}
+                  onClick={() => {
+                    stopThinking();
+                    if (mode === "demo") demo.interrupt();
+                    else if (active) void api.interrupt(settings, active.id);
+                  }}
                 >
                   Stop
                 </button>
@@ -1015,7 +1033,21 @@ function attachRoute(messages: ChatMessage[], routed: RoutedModel): ChatMessage[
   return next;
 }
 
-function MessageBubble({ message }: { message: ChatMessage }) {
+function MessageBubble({
+  message,
+  mediaUrl,
+}: {
+  message: ChatMessage;
+  mediaUrl: (absPath: string) => string;
+}) {
+  const assistantText = [message.text, ...(message.parts ?? []).map((part) => part.text ?? "")].join("\n");
+  const markdownLinked = new Set(
+    [...assistantText.matchAll(/!\[[^\]]*]\(([^)\s]+)\)/g)]
+      .map((match) => localPathFromSrc(match[1] ?? ""))
+      .filter((value): value is string => Boolean(value)),
+  );
+  const previewPaths =
+    message.role === "assistant" ? extractLocalImagePaths(assistantText).filter((item) => !markdownLinked.has(item)) : [];
   return (
     <article className={`bubble ${message.role}`}>
       {message.routed ? <RoutePill routed={message.routed} /> : null}
@@ -1032,13 +1064,30 @@ function MessageBubble({ message }: { message: ChatMessage }) {
                 <pre>{part.text}</pre>
               </details>
             ) : (
-              <div key={index} dangerouslySetInnerHTML={{ __html: renderMarkdown(part.text || message.text) }} />
+              <div
+                key={index}
+                dangerouslySetInnerHTML={{
+                  __html: rewriteRenderedMedia(
+                    renderMarkdown(rewriteMarkdownMedia(part.text || message.text, mediaUrl)),
+                    mediaUrl,
+                  ),
+                }}
+              />
             ),
           )}
+          {previewPaths.map((absPath) => (
+            <InlineMedia key={absPath} src={mediaUrl(absPath)} alt={absPath} />
+          ))}
         </>
       )}
     </article>
   );
+}
+
+function InlineMedia({ src, alt }: { src: string; alt: string }) {
+  const [hidden, setHidden] = useState(false);
+  if (hidden) return null;
+  return <img className="inline-media" src={src} alt={alt} onError={() => setHidden(true)} />;
 }
 
 function ToolBlock({ tool }: { tool: ToolActivity }) {

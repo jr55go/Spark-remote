@@ -15,9 +15,19 @@ import { listDirectories } from "./folders.js";
 import { buildHealth } from "./health.js";
 import { EventHub } from "./hub.js";
 import {
+  buildMediaContextNote,
+  detectLocalGenerators,
+  detectMediaRequest,
+  stripMediaContext,
+  wrapPromptWithMediaContext,
+  type MediaProbe,
+} from "./media-capabilities.js";
+import { allowedMediaRoots, contentTypeFor, resolveSafeMediaPath } from "./media-files.js";
+import {
   chooseAutoModel,
   isAutoModel,
   loadAutoRouteContext,
+  readOllamaSnapshot,
   type AutoModelChoice,
   type AutoRouteContext,
 } from "./router.js";
@@ -58,6 +68,7 @@ export interface AppDeps {
   client?: OpenCodeClient;
   hub?: EventHub;
   autoRouteContext?: () => Promise<AutoRouteContext>;
+  mediaProbe?: MediaProbe | (() => Promise<MediaProbe> | MediaProbe);
   modelSync?: ModelSyncRuntime;
 }
 
@@ -149,6 +160,23 @@ export function createApp(deps: AppDeps) {
   api.get("/folders", async (req, res, next) => {
     try {
       res.json(await listDirectories(config.workspaceRoot, queryString(req.query.path)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/media", (req, res, next) => {
+    try {
+      const requested = queryString(req.query.path);
+      if (!requested) {
+        res.status(400).json({ error: "invalid", message: "path is required" });
+        return;
+      }
+      const filePath = resolveSafeMediaPath(requested, allowedMediaRoots(config));
+      res.setHeader("Content-Type", contentTypeFor(filePath));
+      res.setHeader("Cache-Control", "private, max-age=60");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      fs.createReadStream(filePath).pipe(res);
     } catch (error) {
       next(error);
     }
@@ -256,7 +284,10 @@ export function createApp(deps: AppDeps) {
       const payload = await client.request("GET", `/api/session/${encodeURIComponent(req.params.id)}/message`, {
         query: { order: "asc", limit: "200" },
       });
-      res.json({ messages: normalizeMessages(unwrapData(payload)) });
+      const messages = normalizeMessages(unwrapData(payload)).map((message) =>
+        message.role === "user" ? { ...message, text: stripMediaContext(message.text) } : message,
+      );
+      res.json({ messages });
     } catch (error) {
       next(error);
     }
@@ -308,8 +339,9 @@ export function createApp(deps: AppDeps) {
           await client.request("POST", `/api/session/${sessionID}/agent`, { body: { agent } });
         }
       }
+      const forwarded = await maybeWrapMediaPrompt(deps, config, text);
       const payload = await client.request("POST", `/api/session/${sessionID}/prompt`, {
-        body: { text },
+        body: { text: forwarded },
         timeoutMs: 60000,
       });
       hub.broadcast({ type: "session.status", sessionID: req.params.id, status: "running" });
@@ -653,6 +685,31 @@ async function resolveAutoModel(
     loaded: context.loaded,
     tags: context.tags,
   });
+}
+
+async function maybeWrapMediaPrompt(deps: AppDeps, config: BridgeConfig, text: string): Promise<string> {
+  const media = detectMediaRequest(text);
+  if (!media) return text;
+  const probe = await resolveMediaProbe(deps, config);
+  const generators = await detectLocalGenerators(probe);
+  return wrapPromptWithMediaContext(text, buildMediaContextNote(media.kind, generators));
+}
+
+async function resolveMediaProbe(deps: AppDeps, config: BridgeConfig): Promise<MediaProbe> {
+  const injected = typeof deps.mediaProbe === "function" ? await deps.mediaProbe() : deps.mediaProbe;
+  if (injected) {
+    return {
+      homeDir: config.homeDir,
+      skillsDir: path.join(config.opencodeConfigDir, "skills"),
+      ...injected,
+    };
+  }
+  const snapshot = await readOllamaSnapshot(config.ollamaUrl).catch(() => ({ tags: [], loaded: [] }));
+  return {
+    homeDir: config.homeDir,
+    skillsDir: path.join(config.opencodeConfigDir, "skills"),
+    ollamaModels: snapshot.tags.map((tag) => tag.name),
+  };
 }
 
 async function loadLiveAutoRouteContext(

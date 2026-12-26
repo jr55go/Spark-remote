@@ -22,6 +22,7 @@ export async function startMockOpenCode(options: { automations?: boolean } = {})
   const sessions = new Map<string, Record<string, unknown>>();
   const automations = new Map<string, Record<string, unknown>>();
   const commands: string[] = [];
+  const prompts: string[] = [];
   const modelUpdates: Array<Record<string, unknown>> = [];
   const automationsEnabled = options.automations !== false;
   const server = http.createServer(async (req, res) => {
@@ -164,7 +165,9 @@ export async function startMockOpenCode(options: { automations?: boolean } = {})
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/session/ses_test/prompt") {
-      json(res, 200, { data: { id: "inb_1", text: "hello" } });
+      const body = await readBody(req);
+      prompts.push(String(body.text ?? ""));
+      json(res, 200, { data: { id: "inb_1", text: body.text ?? "hello" } });
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/session/ses_test/agent") {
@@ -275,6 +278,7 @@ export async function startMockOpenCode(options: { automations?: boolean } = {})
   return {
     url,
     commands,
+    prompts,
     modelUpdates,
     close: () =>
       new Promise<void>((resolve, reject) => {
@@ -290,6 +294,7 @@ export async function startBridge(
   extra: Partial<BridgeConfig> = {},
   appDeps: {
     autoRouteContext?: () => Promise<import("../router.js").AutoRouteContext>;
+    mediaProbe?: import("../media-capabilities.js").MediaProbe;
     modelSync?: import("../app.js").ModelSyncRuntime;
   } = {},
 ) {
