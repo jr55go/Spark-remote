@@ -200,4 +200,12 @@ export interface AutomationWrite {
   tz?: string;
 }
 
+export interface ModelSyncResult {
+  changed: boolean;
+  added: string[];
+  removed: string[];
+  restarted: boolean;
+  models?: string[];
+}
+
 export type AppView = "chat" | "skills" | "automations";

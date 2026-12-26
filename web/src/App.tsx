@@ -22,6 +22,7 @@ import type {
   MemoryStats,
   ModelInfo,
   ModelRef,
+  ModelSyncResult,
   PermissionCard,
   RoutedModel,
   SessionInfo,
@@ -61,6 +62,8 @@ export default function App() {
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [libraryError, setLibraryError] = useState("");
   const [automationVia, setAutomationVia] = useState<"rest" | "fallback" | "demo">("demo");
+  const [syncingModels, setSyncingModels] = useState(false);
+  const [syncStatus, setSyncStatus] = useState("");
   const speechRef = useRef<SpeechHandle | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const liveMessages = useRef<ChatMessage[]>([]);
@@ -179,7 +182,29 @@ export default function App() {
     setAutomations(demo.listAutomations());
     setAutomationVia("demo");
     setLibraryError("");
+    setSyncStatus("");
     if (reason) setError(reason);
+  }
+
+  async function syncModels() {
+    setSyncingModels(true);
+    setSyncStatus("");
+    try {
+      const result = mode === "demo" ? demo.syncModels() : await api.syncModels(settings);
+      setSyncStatus(formatSyncStatus(result));
+      if (mode === "demo") {
+        setModels(withAutoModel(demo.models));
+        setHealth(demo.health());
+      } else {
+        const [modelPayload, report] = await Promise.all([api.models(settings), api.health(settings)]);
+        setModels(withAutoModel(modelPayload.models));
+        setHealth(report);
+      }
+    } catch (err) {
+      setSyncStatus(err instanceof Error ? err.message : "Could not sync models.");
+    } finally {
+      setSyncingModels(false);
+    }
   }
 
   async function loadLibrary(nextMode: ConnectionMode = mode, directory = active?.directory) {
@@ -777,7 +802,13 @@ export default function App() {
 
         <aside className="inspector hide-mobile">
           <strong>Health</strong>
-          <HealthPanel health={health} mode={mode} />
+          <HealthPanel
+            health={health}
+            mode={mode}
+            syncing={syncingModels}
+            syncStatus={syncStatus}
+            onSync={() => void syncModels()}
+          />
           <strong>Session</strong>
           <div className="muted">{active?.directory}</div>
           <div className="status">
@@ -865,7 +896,13 @@ export default function App() {
               Reconnect
             </button>
             <h3>Health</h3>
-            <HealthPanel health={health} mode={mode} />
+            <HealthPanel
+              health={health}
+              mode={mode}
+              syncing={syncingModels}
+              syncStatus={syncStatus}
+              onSync={() => void syncModels()}
+            />
             {health?.opencode.hint ? <p className="muted">{health.opencode.hint}</p> : null}
           </div>
         </div>
@@ -1049,7 +1086,19 @@ function ApprovalCard({
   );
 }
 
-function HealthPanel({ health, mode }: { health: HealthReport | null; mode: ConnectionMode }) {
+function HealthPanel({
+  health,
+  mode,
+  syncing,
+  syncStatus,
+  onSync,
+}: {
+  health: HealthReport | null;
+  mode: ConnectionMode;
+  syncing?: boolean;
+  syncStatus?: string;
+  onSync?: () => void;
+}) {
   const memory = health?.memory;
   const loaded = health?.ollama.loaded ?? [];
   const tight = (memory?.usedPercent ?? 0) >= 85;
@@ -1105,8 +1154,25 @@ function HealthPanel({ health, mode }: { health: HealthReport | null; mode: Conn
           responses until they unload.
         </p>
       ) : null}
+      {onSync ? (
+        <div className="sync-models">
+          <button type="button" className="ghost" onClick={onSync} disabled={syncing}>
+            {syncing ? "Syncing models…" : "Sync models"}
+          </button>
+          {syncStatus ? <span className="muted">{syncStatus}</span> : null}
+        </div>
+      ) : null}
     </div>
   );
+}
+
+function formatSyncStatus(result: ModelSyncResult): string {
+  if (!result.changed) return "Models up to date";
+  if (result.added.length === 1) return "Synced 1 new model";
+  if (result.added.length > 1) return `Synced ${result.added.length} new models`;
+  if (result.removed.length === 1) return "Removed 1 missing model";
+  if (result.removed.length > 1) return `Removed ${result.removed.length} missing models`;
+  return "Updated model list";
 }
 
 function RamChip({ memory, onOpen }: { memory?: MemoryStats; onOpen: () => void }) {

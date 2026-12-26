@@ -49,6 +49,19 @@ describe("Spark Remote UI", () => {
     expect(screen.getAllByText("Unified memory").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Loaded in memory (Ollama)").length).toBeGreaterThan(0);
     expect(screen.getAllByText("llama3.1:70b").length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: "Sync models" }).length).toBeGreaterThan(0);
+  });
+
+  it("syncs models from the settings drawer", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText(/Demo Mode is interactive/);
+    await user.click(screen.getByLabelText("Open settings"));
+    const buttons = screen.getAllByRole("button", { name: "Sync models" });
+    await user.click(buttons[buttons.length - 1]!);
+    expect((await screen.findAllByText("Synced 2 new models")).length).toBeGreaterThan(0);
+    await user.click(screen.getAllByRole("button", { name: "Sync models" }).at(-1)!);
+    expect((await screen.findAllByText("Models up to date")).length).toBeGreaterThan(0);
   });
 
   it("shows a thinking timer as soon as a prompt is sent", async () => {

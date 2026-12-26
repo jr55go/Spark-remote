@@ -471,6 +471,21 @@ button {
   gap: 10px;
 }
 
+.sync-models {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sync-models .ghost {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-soft);
+}
+
 .health-grid {
   display: grid;
   gap: 8px;
