@@ -1,16 +1,26 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "model": "ollama/qwen3-coder",
-  "providers": {
+  "provider": {
     "ollama": {
-      "settings": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Ollama",
+      "options": {
         "baseURL": "http://127.0.0.1:11434/v1"
+      },
+      "models": {
+        "qwen3-coder": {
+          "name": "qwen3-coder"
+        }
       }
     },
     "vllm": {
-      "settings": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "vLLM",
+      "options": {
         "baseURL": "http://127.0.0.1:8000/v1"
-      }
+      },
+      "models": {}
     }
   },
   "permissions": [
