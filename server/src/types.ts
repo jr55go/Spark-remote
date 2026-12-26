@@ -91,7 +91,16 @@ export type BridgeEvent =
       state: "started" | "succeeded" | "failed" | "interrupted";
       error?: string;
     }
-  | { type: "error"; sessionID?: string; message: string };
+  | { type: "error"; sessionID?: string; message: string }
+  | {
+      type: "model.routed";
+      sessionID: string;
+      providerID: string;
+      id: string;
+      category: "coding" | "reasoning" | "quick" | "chat";
+      reason: string;
+      label?: string;
+    };
 
 export interface HealthReport {
   ok: boolean;

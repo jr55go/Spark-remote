@@ -81,10 +81,14 @@ export const api = {
     id: string,
     body: { text: string; mode: "plan" | "build"; model?: ModelRef },
   ) =>
-    request<{ ok: true }>(settings, `/api/sessions/${id}/prompt`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
+    request<{ ok: true; routed?: { providerID: string; id: string; category: string; reason: string } }>(
+      settings,
+      `/api/sessions/${id}/prompt`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
   interrupt: (settings: SettingsState, id: string) =>
     request<{ ok: true }>(settings, `/api/sessions/${id}/interrupt`, { method: "POST", body: "{}" }),
   setMode: (settings: SettingsState, id: string, mode: "plan" | "build") =>

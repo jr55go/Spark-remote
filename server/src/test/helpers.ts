@@ -22,6 +22,7 @@ export async function startMockOpenCode(options: { automations?: boolean } = {})
   const sessions = new Map<string, Record<string, unknown>>();
   const automations = new Map<string, Record<string, unknown>>();
   const commands: string[] = [];
+  const modelUpdates: Array<Record<string, unknown>> = [];
   const automationsEnabled = options.automations !== false;
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -40,10 +41,52 @@ export async function startMockOpenCode(options: { automations?: boolean } = {})
         location: { directory: "/tmp" },
         data: [
           {
+            id: "qwen3-coder-next:latest",
+            modelID: "qwen3-coder-next:latest",
+            providerID: "ollama",
+            name: "Qwen3 Coder Next",
+            enabled: true,
+          },
+          {
+            id: "qwen2.5-coder:32b",
+            modelID: "qwen2.5-coder:32b",
+            providerID: "ollama",
+            name: "Qwen2.5 Coder 32B",
+            enabled: true,
+          },
+          {
             id: "qwen3-coder",
             modelID: "qwen3-coder",
             providerID: "ollama",
             name: "Qwen3 Coder",
+            enabled: true,
+          },
+          {
+            id: "gemma4:31b",
+            modelID: "gemma4:31b",
+            providerID: "ollama",
+            name: "Gemma 4 31B",
+            enabled: true,
+          },
+          {
+            id: "qwen3:latest",
+            modelID: "qwen3:latest",
+            providerID: "ollama",
+            name: "Qwen3 Latest",
+            enabled: true,
+          },
+          {
+            id: "deepseek-r1:32b",
+            modelID: "deepseek-r1:32b",
+            providerID: "ollama",
+            name: "DeepSeek R1 32B",
+            enabled: true,
+          },
+          {
+            id: "llama3.2:latest",
+            modelID: "llama3.2:latest",
+            providerID: "ollama",
+            name: "Llama 3.2",
             enabled: true,
           },
         ],
@@ -130,6 +173,10 @@ export async function startMockOpenCode(options: { automations?: boolean } = {})
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/session/ses_test/model") {
+      const body = await readBody(req);
+      modelUpdates.push(body);
+      const session = sessions.get("ses_test");
+      if (session && body.model) session.model = body.model;
       res.writeHead(204);
       res.end();
       return;
@@ -228,6 +275,7 @@ export async function startMockOpenCode(options: { automations?: boolean } = {})
   return {
     url,
     commands,
+    modelUpdates,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.closeAllConnections?.();
@@ -236,7 +284,12 @@ export async function startMockOpenCode(options: { automations?: boolean } = {})
   };
 }
 
-export async function startBridge(opencodeUrl: string, token = "", extra: Partial<BridgeConfig> = {}) {
+export async function startBridge(
+  opencodeUrl: string,
+  token = "",
+  extra: Partial<BridgeConfig> = {},
+  appDeps: { autoRouteContext?: () => Promise<import("../router.js").AutoRouteContext> } = {},
+) {
   const homeDir = extra.homeDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "spark-home-"));
   const config = loadConfig({
     host: "127.0.0.1",
@@ -252,7 +305,7 @@ export async function startBridge(opencodeUrl: string, token = "", extra: Partia
     homeDir,
     opencodeConfigDir: extra.opencodeConfigDir ?? path.join(homeDir, ".config", "opencode"),
   });
-  const { app } = createApp({ config, client: new OpenCodeClient(config) });
+  const { app } = createApp({ config, client: new OpenCodeClient(config), ...appDeps });
   const server = http.createServer(app);
   const url = await listen(server);
   return {

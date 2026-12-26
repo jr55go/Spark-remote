@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { chooseDemoAutoModel } from "../auto-route";
 import { DemoEngine } from "../demo";
 import { renderMarkdown } from "../markdown";
 import type { BridgeEvent } from "../types";
@@ -25,6 +26,7 @@ describe("demo engine", () => {
     expect(events.some((event) => event.type === "tool")).toBe(true);
     expect(events.some((event) => event.type === "session.status" && event.status === "completed")).toBe(true);
     expect(engine.getMessages("demo_spark").some((message) => message.role === "user")).toBe(true);
+    expect(engine.getMessages("demo_spark").some((message) => message.routed?.category === "coding")).toBe(true);
   });
 
   it("skips write tools in plan mode", async () => {
@@ -33,6 +35,19 @@ describe("demo engine", () => {
     await engine.runTurn("demo_spark", "Plan a health check", "plan", (event) => events.push(event));
     expect(events.some((event) => event.type === "permission.asked")).toBe(false);
     expect(engine.getMessages("demo_spark").at(-1)?.text).toMatch(/Plan mode/);
+  });
+});
+
+describe("demo auto routing", () => {
+  it("picks a small model for hi and a coder for a coding request", () => {
+    const engine = new DemoEngine();
+    const quick = chooseDemoAutoModel("hi", "build", engine.models, engine.health());
+    expect(quick.category).toBe("quick");
+    expect(quick.id).toBe("qwen3:latest");
+    const coding = chooseDemoAutoModel("Fix the TypeScript login bug", "build", engine.models, engine.health());
+    expect(coding.category).toBe("coding");
+    expect(coding.id).not.toBe("qwen3-coder-next:latest");
+    expect(coding.id).toMatch(/coder/);
   });
 });
 

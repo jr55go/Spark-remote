@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "./api";
+import { AUTO_MODEL, isAutoModel, withAutoModel } from "./auto-route";
 import { AutomationsView } from "./AutomationsView";
 import { DemoEngine } from "./demo";
 import { renderMarkdown } from "./markdown";
@@ -22,6 +23,7 @@ import type {
   ModelInfo,
   ModelRef,
   PermissionCard,
+  RoutedModel,
   SessionInfo,
   SessionStatus,
   SettingsState,
@@ -39,7 +41,8 @@ export default function App() {
   const [activeId, setActiveId] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [models, setModels] = useState<ModelInfo[]>([]);
-  const [preferredModel, setPreferredModel] = useState<ModelRef | undefined>();
+  const [preferredModel, setPreferredModel] = useState<ModelRef | undefined>(AUTO_MODEL);
+  const [lastRoute, setLastRoute] = useState<RoutedModel | null>(null);
   const [draft, setDraft] = useState("");
   const [agentMode, setAgentMode] = useState<AgentMode>("build");
   const [thinkingSince, setThinkingSince] = useState<number | null>(null);
@@ -62,13 +65,15 @@ export default function App() {
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const liveMessages = useRef<ChatMessage[]>([]);
   const activeIdRef = useRef(activeId);
+  const lastRouteRef = useRef<RoutedModel | null>(null);
   const handleEventRef = useRef<(event: BridgeEvent) => void>(() => undefined);
 
   const active = sessions.find((session) => session.id === activeId) ?? sessions[0];
-  const selectedModelInfo =
-    models.find((model) => preferredModel && model.id === preferredModel.id && model.providerID === preferredModel.providerID) ??
-    models.find((model) => active?.model && model.id === active.model.id && model.providerID === active.model.providerID) ??
-    models[0];
+  const selectedModelInfo = isAutoModel(preferredModel)
+    ? models.find((model) => isAutoModel(model)) ?? models[0]
+    : models.find((model) => preferredModel && model.id === preferredModel.id && model.providerID === preferredModel.providerID) ??
+      models.find((model) => active?.model && model.id === active.model.id && model.providerID === active.model.providerID) ??
+      models[0];
   const selectedModel = selectedModelInfo
     ? { id: selectedModelInfo.id, providerID: selectedModelInfo.providerID }
     : preferredModel ?? active?.model;
@@ -144,11 +149,10 @@ export default function App() {
       setMode("live");
       const [sessionPayload, modelPayload] = await Promise.all([api.sessions(settings), api.models(settings)]);
       setSessions(sessionPayload.sessions);
-      setModels(modelPayload.models);
+      setModels(withAutoModel(modelPayload.models));
       const nextId = sessionPayload.sessions[0]?.id ?? "";
       setActiveId(nextId);
-      const nextModel = sessionPayload.sessions[0]?.model ?? modelPayload.models[0];
-      if (nextModel) setPreferredModel({ id: nextModel.id, providerID: nextModel.providerID });
+      setPreferredModel((current) => current ?? AUTO_MODEL);
       if (nextId) await loadLiveMessages(nextId);
       else setMessages([]);
       await loadLibrary("live", sessionPayload.sessions[0]?.directory);
@@ -162,10 +166,12 @@ export default function App() {
     demo.resetLibrary();
     setHealth(demo.health());
     setSessions(demo.listSessions());
-    setModels(demo.models);
+    setModels(withAutoModel(demo.models));
     const first = demo.listSessions()[0];
     setActiveId(first?.id ?? "");
-    setPreferredModel(first?.model ?? demo.models[0]);
+    setPreferredModel(AUTO_MODEL);
+    lastRouteRef.current = null;
+    setLastRoute(null);
     setMessages(first ? demo.getMessages(first.id) : []);
     setThinkingSince(null);
     setSkills(demo.listSkills());
@@ -218,6 +224,19 @@ export default function App() {
     if (event.type === "error") {
       if (!/retry/i.test(event.message)) stopThinking();
       setError(event.message);
+      return;
+    }
+    if (event.type === "model.routed") {
+      const routed = {
+        providerID: event.providerID,
+        id: event.id,
+        category: event.category,
+        reason: event.reason,
+        label: event.label,
+      };
+      lastRouteRef.current = routed;
+      setLastRoute(routed);
+      setMessages((current) => attachRoute(current, routed));
       return;
     }
     if (event.type === "session.status") {
@@ -284,6 +303,7 @@ export default function App() {
           text: "",
           createdAt: Date.now(),
           parts: [{ type: "reasoning", text: delta }],
+          routed: lastRouteRef.current ?? undefined,
         });
       }
       liveMessages.current = next;
@@ -305,6 +325,7 @@ export default function App() {
           text: delta,
           createdAt: Date.now(),
           parts: [{ type: "text", text: delta }],
+          routed: lastRouteRef.current ?? undefined,
         });
       }
       liveMessages.current = next;
@@ -317,7 +338,14 @@ export default function App() {
       const next = [...current];
       let last = next[next.length - 1];
       if (!last || last.role !== "assistant") {
-        last = { id: `stream_${Date.now()}`, role: "assistant", text: "", createdAt: Date.now(), parts: [] };
+        last = {
+          id: `stream_${Date.now()}`,
+          role: "assistant",
+          text: "",
+          createdAt: Date.now(),
+          parts: [],
+          routed: lastRouteRef.current ?? undefined,
+        };
         next.push(last);
       }
       const parts = [...(last.parts ?? [])];
@@ -337,7 +365,9 @@ export default function App() {
     setPermission(null);
     setThinkingSince(null);
     const session = sessions.find((item) => item.id === id);
-    if (session?.model) setPreferredModel(session.model);
+    lastRouteRef.current = null;
+    setLastRoute(null);
+    if (session?.model && !isAutoModel(preferredModel)) setPreferredModel(session.model);
     if (mode === "demo") {
       setMessages(demo.getMessages(id));
       return;
@@ -385,6 +415,8 @@ export default function App() {
     setSending(true);
     setDraft("");
     setError("");
+    lastRouteRef.current = null;
+    setLastRoute(null);
     setThinkingSince(Date.now());
     setNow(Date.now());
     try {
@@ -395,7 +427,7 @@ export default function App() {
           handleEvent(bridgeEvent);
           setMessages([...demo.getMessages(session.id)]);
           setSessions(demo.listSessions());
-        });
+        }, selectedModel);
         setMessages([...demo.getMessages(session.id)]);
         setSessions(demo.listSessions());
         setThinkingSince(null);
@@ -405,13 +437,19 @@ export default function App() {
         ...current,
         { id: `local_${Date.now()}`, role: "user", text, createdAt: Date.now() },
       ]);
-      await api.prompt(settings, session.id, {
+      const result = await api.prompt(settings, session.id, {
         text,
         mode: agentMode,
         model: selectedModel
           ? { id: selectedModel.id, providerID: selectedModel.providerID }
           : undefined,
       });
+      if (result.routed) {
+        const routed = result.routed as RoutedModel;
+        lastRouteRef.current = routed;
+        setLastRoute(routed);
+        setMessages((current) => attachRoute(current, routed));
+      }
     } catch (err) {
       setThinkingSince(null);
       const message =
@@ -451,7 +489,9 @@ export default function App() {
     setPreferredModel(ref);
     if (!active) return;
     setSessions((current) => current.map((session) => (session.id === active.id ? { ...session, model: ref } : session)));
-    if (mode === "live") await api.setModel(settings, active.id, ref).catch((err) => setError(String(err.message ?? err)));
+    if (mode === "live" && !isAutoModel(ref)) {
+      await api.setModel(settings, active.id, ref).catch((err) => setError(String(err.message ?? err)));
+    }
   }
 
   function toggleVoice() {
@@ -490,7 +530,7 @@ export default function App() {
   async function createSession() {
     const directory = folders?.path || "/home/spark/src/spark-remote";
     if (mode === "demo") {
-      const session = demo.createSession({ directory, title: newTitle, mode: agentMode });
+      const session = demo.createSession({ directory, title: newTitle, mode: agentMode, model: selectedModel });
       setSessions(demo.listSessions());
       setActiveId(session.id);
       activeIdRef.current = session.id;
@@ -675,6 +715,7 @@ export default function App() {
             ) : (
               messages.map((message) => <MessageBubble key={message.id} message={message} />)
             )}
+            {lastRoute && thinkingSince ? <RoutePill routed={lastRoute} /> : null}
             {thinkingSince ? <ThinkingBubble startedAt={thinkingSince} now={now} /> : null}
             {permission ? <ApprovalCard permission={permission} onDecide={decide} /> : null}
             <div ref={bottomRef} />
@@ -697,7 +738,7 @@ export default function App() {
               >
                 {models.map((model) => (
                   <option key={`${model.providerID}/${model.id}`} value={`${model.providerID}/${model.id}`}>
-                    {model.providerID}/{model.name}
+                    {isAutoModel(model) ? "Auto (Best for task)" : `${model.providerID}/${model.name}`}
                   </option>
                 ))}
               </select>
@@ -913,9 +954,29 @@ function SessionList({
   );
 }
 
+function RoutePill({ routed }: { routed: RoutedModel }) {
+  return (
+    <div className="route-pill" title={routed.reason}>
+      Auto → {routed.id} · {routed.category}
+    </div>
+  );
+}
+
+function attachRoute(messages: ChatMessage[], routed: RoutedModel): ChatMessage[] {
+  const next = [...messages];
+  for (let index = next.length - 1; index >= 0; index -= 1) {
+    if (next[index]?.role === "assistant") {
+      next[index] = { ...next[index], routed };
+      return next;
+    }
+  }
+  return next;
+}
+
 function MessageBubble({ message }: { message: ChatMessage }) {
   return (
     <article className={`bubble ${message.role}`}>
+      {message.routed ? <RoutePill routed={message.routed} /> : null}
       {message.role === "user" || message.role === "system" ? (
         <div>{message.text}</div>
       ) : (

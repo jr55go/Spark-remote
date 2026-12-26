@@ -43,12 +43,23 @@ export interface ChatPart {
   tool?: ToolActivity;
 }
 
+export type TaskCategory = "coding" | "reasoning" | "quick" | "chat";
+
+export interface RoutedModel {
+  providerID: string;
+  id: string;
+  category: TaskCategory;
+  reason: string;
+  label?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
   createdAt: number;
   parts?: ChatPart[];
+  routed?: RoutedModel;
 }
 
 export interface PermissionCard {
@@ -74,7 +85,16 @@ export type BridgeEvent =
       state: "started" | "succeeded" | "failed" | "interrupted";
       error?: string;
     }
-  | { type: "error"; sessionID?: string; message: string };
+  | { type: "error"; sessionID?: string; message: string }
+  | {
+      type: "model.routed";
+      sessionID: string;
+      providerID: string;
+      id: string;
+      category: TaskCategory;
+      reason: string;
+      label?: string;
+    };
 
 export interface HealthReport {
   ok: boolean;

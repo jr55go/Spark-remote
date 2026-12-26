@@ -180,6 +180,18 @@ button {
   color: var(--muted);
 }
 
+.route-pill {
+  align-self: flex-start;
+  max-width: min(720px, 100%);
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .thinking-dots {
   display: inline-flex;
   gap: 4px;

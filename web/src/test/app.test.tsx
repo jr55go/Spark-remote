@@ -20,6 +20,19 @@ describe("Spark Remote UI", () => {
     expect(screen.getAllByText("spark-remote").length).toBeGreaterThan(0);
   });
 
+  it("defaults the model picker to Auto and shows a routing pill", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByPlaceholderText("Message the agent");
+    const picker = screen.getByLabelText("Model") as HTMLSelectElement;
+    expect(picker.value).toBe("auto/auto");
+    expect(picker.options[0]?.textContent).toBe("Auto (Best for task)");
+    await user.type(screen.getByPlaceholderText("Message the agent"), "hi");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText(/Auto → qwen3:latest · quick/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/Thinking… \d+s/)).not.toBeInTheDocument(), { timeout: 8000 });
+  });
+
   it("opens settings with health status", async () => {
     const user = userEvent.setup();
     render(<App />);

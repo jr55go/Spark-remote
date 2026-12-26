@@ -1,3 +1,4 @@
+import { AUTO_MODEL, chooseDemoAutoModel, isAutoModel } from "./auto-route";
 import type {
   AgentMode,
   AutomationInfo,
@@ -6,7 +7,9 @@ import type {
   ChatMessage,
   HealthReport,
   ModelInfo,
+  ModelRef,
   PermissionCard,
+  RoutedModel,
   SessionInfo,
   SkillInfo,
   ToolActivity,
@@ -81,7 +84,13 @@ const DEMO_AUTOMATIONS: AutomationInfo[] = [
 ];
 
 const DEMO_MODELS: ModelInfo[] = [
+  { id: "qwen3-coder-next:latest", modelID: "qwen3-coder-next:latest", providerID: "ollama", name: "Qwen3 Coder Next" },
+  { id: "qwen2.5-coder:32b", modelID: "qwen2.5-coder:32b", providerID: "ollama", name: "Qwen2.5 Coder 32B" },
   { id: "qwen3-coder", modelID: "qwen3-coder", providerID: "ollama", name: "Qwen3 Coder 32B" },
+  { id: "gemma4:31b", modelID: "gemma4:31b", providerID: "ollama", name: "Gemma 4 31B" },
+  { id: "qwen3:latest", modelID: "qwen3:latest", providerID: "ollama", name: "Qwen3 Latest" },
+  { id: "deepseek-r1:32b", modelID: "deepseek-r1:32b", providerID: "ollama", name: "DeepSeek R1 32B" },
+  { id: "llama3.2:latest", modelID: "llama3.2:latest", providerID: "ollama", name: "Llama 3.2" },
   { id: "nemotron-70b", modelID: "nemotron-70b", providerID: "vllm", name: "Nemotron 70B" },
 ];
 
@@ -101,7 +110,7 @@ export const DEMO_HEALTH: HealthReport = {
   ollama: {
     reachable: true,
     url: "http://127.0.0.1:11434",
-    models: ["qwen3-coder", "llama3.1:70b"],
+    models: ["qwen3-coder-next:latest", "qwen2.5-coder:32b", "qwen3-coder", "gemma4:31b", "qwen3:latest", "llama3.1:70b"],
     loaded: [
       {
         name: "qwen3-coder:32b",
@@ -139,7 +148,7 @@ export class DemoEngine {
       createdAt: Date.now() - 1000 * 60 * 12,
       updatedAt: Date.now() - 1000 * 60 * 2,
       agent: "build",
-      model: { id: "qwen3-coder", providerID: "ollama" },
+      model: AUTO_MODEL,
     },
   ];
   messages = new Map<string, ChatMessage[]>([
@@ -256,7 +265,7 @@ export class DemoEngine {
       createdAt: Date.now(),
       updatedAt: Date.now(),
       agent: input.mode,
-      model: input.model ?? { id: "qwen3-coder", providerID: "ollama" },
+      model: input.model ?? AUTO_MODEL,
     };
     this.sessions.unshift(session);
     this.messages.set(session.id, []);
@@ -281,12 +290,28 @@ export class DemoEngine {
     text: string,
     mode: AgentMode,
     emit: (event: BridgeEvent) => void,
+    selectedModel?: ModelRef,
   ): Promise<void> {
     this.abort?.abort();
     this.abort = new AbortController();
     const signal = this.abort.signal;
     const session = this.sessions.find((item) => item.id === sessionID);
     if (!session) throw new Error("Demo session not found");
+    const auto = isAutoModel(selectedModel ?? session.model);
+    const routed: RoutedModel | undefined = auto
+      ? chooseDemoAutoModel(text, mode, this.models, this.health())
+      : undefined;
+    if (routed) {
+      emit({
+        type: "model.routed",
+        sessionID,
+        providerID: routed.providerID,
+        id: routed.id,
+        category: routed.category,
+        reason: routed.reason,
+        label: routed.label,
+      });
+    }
 
     const user: ChatMessage = {
       id: `u_${Date.now()}`,
@@ -307,6 +332,7 @@ export class DemoEngine {
       text: "",
       createdAt: Date.now(),
       parts: [],
+      routed,
     };
     this.push(sessionID, assistant);
 

@@ -105,6 +105,11 @@ if [[ ! -f "${HOME}/.config/opencode/opencode.json" && ! -f "${HOME}/.config/ope
   cp "${ROOT}/deploy/opencode.json.example" "${HOME}/.config/opencode/opencode.json"
 fi
 
+if [[ ! -f "${HOME}/.config/opencode/AGENTS.md" ]]; then
+  echo "==> Installing plain-English OpenCode agent instructions"
+  cp "${ROOT}/deploy/AGENTS.md.example" "${HOME}/.config/opencode/AGENTS.md"
+fi
+
 echo "==> Installing systemd user units"
 sed "s|%h/src/spark-remote|${ROOT}|g; s|%h/.opencode/bin/opencode|${HOME}/.opencode/bin/opencode|g" \
   "${ROOT}/deploy/systemd/opencode.service" > "${SYSTEMD_DIR}/opencode.service"

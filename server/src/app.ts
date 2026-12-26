@@ -14,6 +14,13 @@ import type { BridgeConfig } from "./config.js";
 import { listDirectories } from "./folders.js";
 import { buildHealth } from "./health.js";
 import { EventHub } from "./hub.js";
+import {
+  chooseAutoModel,
+  isAutoModel,
+  loadAutoRouteContext,
+  type AutoModelChoice,
+  type AutoRouteContext,
+} from "./router.js";
 import { addSkillCatalog, readSkillCatalogs, removeSkillCatalog } from "./opencode-config.js";
 import { discoverSkills } from "./skills.js";
 import {
@@ -31,6 +38,7 @@ export interface AppDeps {
   config: BridgeConfig;
   client?: OpenCodeClient;
   hub?: EventHub;
+  autoRouteContext?: () => Promise<AutoRouteContext>;
 }
 
 export function createApp(deps: AppDeps) {
@@ -130,10 +138,19 @@ export function createApp(deps: AppDeps) {
       const directory = String(req.body?.directory ?? "").trim();
       const title = String(req.body?.title ?? "").trim();
       const mode = (req.body?.mode === "plan" ? "plan" : "build") as AgentMode;
-      const model = req.body?.model;
+      let model = req.body?.model;
       if (!directory) {
         res.status(400).json({ error: "invalid", message: "directory is required" });
         return;
+      }
+      let routed: AutoModelChoice | undefined;
+      if (isAutoModel(model, req.body?.autoModel)) {
+        routed = await resolveAutoModel(deps, config, client, {
+          text: "",
+          mode,
+          directory,
+        });
+        model = routed.model;
       }
       const agents = await loadAgents(client, directory);
       const agent = pickAgent(agents, mode);
@@ -147,7 +164,12 @@ export function createApp(deps: AppDeps) {
           },
         }),
       );
-      res.status(201).json({ session: normalizeSession(created) });
+      res.status(201).json({
+        session: normalizeSession(created),
+        ...(routed
+          ? { routed: { providerID: routed.model.providerID, id: routed.model.id, category: routed.category, reason: routed.reason } }
+          : {}),
+      });
     } catch (error) {
       next(error);
     }
@@ -203,17 +225,40 @@ export function createApp(deps: AppDeps) {
         return;
       }
       const sessionID = encodeURIComponent(req.params.id);
-      if (req.body?.model?.id && req.body?.model?.providerID) {
+      const mode = req.body?.mode === "plan" || req.body?.mode === "build" ? (req.body.mode as AgentMode) : undefined;
+      let routed: AutoModelChoice | undefined;
+      let model = req.body?.model;
+      if (isAutoModel(model, req.body?.autoModel)) {
+        const session = normalizeSession(unwrapData(await client.request("GET", `/api/session/${sessionID}`)));
+        routed = await resolveAutoModel(deps, config, client, {
+          text,
+          mode: mode ?? "build",
+          directory: session.directory,
+        });
+        model = routed.model;
+      }
+      if (model?.id && model?.providerID && !isAutoModel(model)) {
         await client.request("POST", `/api/session/${sessionID}/model`, {
-          body: { model: req.body.model },
+          body: { model },
         });
       }
-      if (req.body?.mode === "plan" || req.body?.mode === "build") {
+      if (routed) {
+        hub.broadcast({
+          type: "model.routed",
+          sessionID: req.params.id,
+          providerID: routed.model.providerID,
+          id: routed.model.id,
+          category: routed.category,
+          reason: routed.reason,
+          label: routed.label,
+        });
+      }
+      if (mode) {
         const session = normalizeSession(
           unwrapData(await client.request("GET", `/api/session/${sessionID}`)),
         );
         const agents = await loadAgents(client, session.directory);
-        const agent = pickAgent(agents, req.body.mode);
+        const agent = pickAgent(agents, mode);
         if (agent) {
           await client.request("POST", `/api/session/${sessionID}/agent`, { body: { agent } });
         }
@@ -223,7 +268,20 @@ export function createApp(deps: AppDeps) {
         timeoutMs: 60000,
       });
       hub.broadcast({ type: "session.status", sessionID: req.params.id, status: "running" });
-      res.json({ ok: true, inbox: unwrapData(payload) });
+      res.json({
+        ok: true,
+        inbox: unwrapData(payload),
+        ...(routed
+          ? {
+              routed: {
+                providerID: routed.model.providerID,
+                id: routed.model.id,
+                category: routed.category,
+                reason: routed.reason,
+              },
+            }
+          : {}),
+      });
     } catch (error) {
       next(error);
     }
@@ -266,6 +324,10 @@ export function createApp(deps: AppDeps) {
       const model = req.body?.model;
       if (!model?.id || !model?.providerID) {
         res.status(400).json({ error: "invalid", message: "model.id and model.providerID are required" });
+        return;
+      }
+      if (isAutoModel(model, req.body?.autoModel)) {
+        res.json({ ok: true, auto: true });
         return;
       }
       await client.request("POST", `/api/session/${encodeURIComponent(req.params.id)}/model`, {
@@ -495,6 +557,36 @@ async function loadAgents(client: OpenCodeClient, directory?: string) {
     query: directory ? { "location[directory]": directory } : undefined,
   });
   return normalizeAgents(unwrapData(payload));
+}
+
+async function resolveAutoModel(
+  deps: AppDeps,
+  config: BridgeConfig,
+  client: OpenCodeClient,
+  input: { text: string; mode: AgentMode; directory?: string },
+): Promise<AutoModelChoice> {
+  const context = deps.autoRouteContext
+    ? await deps.autoRouteContext()
+    : await loadLiveAutoRouteContext(config, client, input.directory);
+  return chooseAutoModel({
+    text: input.text,
+    mode: input.mode,
+    models: context.models,
+    availableBytes: context.availableBytes,
+    loaded: context.loaded,
+    tags: context.tags,
+  });
+}
+
+async function loadLiveAutoRouteContext(
+  config: BridgeConfig,
+  client: OpenCodeClient,
+  directory?: string,
+): Promise<AutoRouteContext> {
+  const payload = await client.request<unknown>("GET", "/api/model", {
+    query: directory ? { "location[directory]": directory } : undefined,
+  });
+  return loadAutoRouteContext(config, normalizeModels(unwrapData(payload)));
 }
 
 export function pickAgent(agents: Array<{ id: string; name: string }>, mode: AgentMode): string | undefined {

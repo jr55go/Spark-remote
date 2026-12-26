@@ -130,7 +130,7 @@ The installed app uses the dark, one-handed layout: sessions, Plan/Build, tap-to
 - **Sessions**: create a session against a folder on the Spark, then switch between concurrent projects.
 - **Plan**: read-only planning agent. **Build**: apply edits and commands.
 - **Approvals**: when OpenCode asks to run a shell command or edit a sensitive file, Approve, Always, or Deny.
-- **Models**: the picker lists models advertised by OpenCode, including local Ollama/vLLM models.
+- **Models**: **Auto (Best for task)** is the default. Spark Remote classifies each message and picks a local model that fits the task and the Spark's free unified memory. You can still override with any model OpenCode advertises.
 - **Demo Mode**: automatic when the bridge or OpenCode is unreachable. Force it from Settings.
 - **Skills**: lists global, project, and remote-catalog Agent Skills. Insert `@skill-id` into the chat box, and add or remove catalog URLs in `~/.config/opencode/opencode.json`.
 - **Automations**: create, pause, resume, and delete OpenCode cron, interval, and one-off jobs. The bridge uses `/api/experimental/automation` when available and falls back to a session `/automation` command.
