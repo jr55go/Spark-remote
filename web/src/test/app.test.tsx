@@ -361,6 +361,66 @@ describe("Spark Remote UI", () => {
     expect(screen.queryByText(/Live event stream disconnected/)).not.toBeInTheDocument();
   });
 
+  it("keeps the composer enabled while Running and sends a steer interrupt", async () => {
+    const user = userEvent.setup();
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    stubLiveBridge({ messages: [], calls });
+
+    render(<App />);
+    expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText("Message the agent"), "start working");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(calls.some((call) => call.method === "POST" && call.url.includes("/prompt"))).toBe(true);
+    });
+
+    await act(async () => {
+      FakeEventSource.instances.at(-1)?.emit({
+        type: "session.status",
+        sessionID: "ses_live",
+        status: "running",
+      });
+    });
+
+    const composer = screen.getByPlaceholderText("Course-correct or add instructions...");
+    expect(composer).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    await user.type(composer, "actually write tests instead");
+    expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Steer" }));
+    await waitFor(() => {
+      const steer = calls.filter((call) => call.method === "POST" && call.url.includes("/prompt")).at(-1);
+      expect(steer?.body).toMatchObject({ text: "actually write tests instead", interrupt: true });
+    });
+    expect(screen.getByText("actually write tests instead")).toBeInTheDocument();
+  });
+
+  it("clears Running state when Stop is clicked even if SSE stays quiet", async () => {
+    const user = userEvent.setup();
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    stubLiveBridge({ messages: [], calls });
+
+    render(<App />);
+    expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText("Message the agent"), "keep going");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await act(async () => {
+      FakeEventSource.instances.at(-1)?.emit({
+        type: "session.status",
+        sessionID: "ses_live",
+        status: "running",
+      });
+    });
+    expect(screen.getAllByText("Running").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() => {
+      expect(calls.some((call) => call.method === "POST" && call.url.includes("/abort"))).toBe(true);
+      expect(screen.queryByText("Running")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Thinking…/)).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Message the agent")).toBeEnabled();
+  });
+
   it("renders an inline preview for a local generated image path", async () => {
     stubLiveBridge({
       messages: [
@@ -389,12 +449,14 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
-function stubLiveBridge(options: { messages: unknown[] }) {
+function stubLiveBridge(options: { messages: unknown[]; calls?: Array<{ url: string; method: string; body?: unknown }> }) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      options.calls?.push({ url, method, body });
       if (url.endsWith("/api/health")) {
         return jsonResponse({
           ok: true,
@@ -430,6 +492,9 @@ function stubLiveBridge(options: { messages: unknown[] }) {
       if (url.includes("/messages")) return jsonResponse({ messages: options.messages });
       if (url.includes("/permissions")) return jsonResponse({ permissions: [] });
       if (url.includes("/prompt") && method === "POST") return jsonResponse({ ok: true });
+      if ((url.includes("/abort") || url.includes("/interrupt")) && method === "POST") {
+        return jsonResponse({ ok: true, aborted: true });
+      }
       throw new Error(`unexpected ${method} ${url}`);
     }),
   );

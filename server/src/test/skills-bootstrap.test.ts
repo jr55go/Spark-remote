@@ -144,6 +144,25 @@ describe("installStarterSkillPack", () => {
     expect(manifest["web-search/search.py"]).toBe(sha256File(path.join(packDir, "web-search", "search.py")));
   });
 
+  it("auto-upgrades unmodified SearXNG-pack model-manager and local-media-gen skills", () => {
+    const targetDir = fs.mkdtempSync(path.join(os.tmpdir(), "spark-skills-dgx-"));
+    fs.mkdirSync(path.join(targetDir, "model-manager"), { recursive: true });
+    fs.mkdirSync(path.join(targetDir, "local-media-gen"), { recursive: true });
+    fs.copyFileSync(
+      path.join(fixturesDir, "legacy-model-manager-searxng.md"),
+      path.join(targetDir, "model-manager", "SKILL.md"),
+    );
+    fs.copyFileSync(
+      path.join(fixturesDir, "legacy-local-media-gen-searxng.md"),
+      path.join(targetDir, "local-media-gen", "SKILL.md"),
+    );
+
+    const result = installStarterSkillPack({ sourceDir: packDir, targetDir, overwrite: false });
+    expect(result.updated).toEqual(expect.arrayContaining(["model-manager", "local-media-gen"]));
+    expect(fs.readFileSync(path.join(targetDir, "model-manager", "SKILL.md"), "utf8")).toContain("128 GB unified LPDDR5X");
+    expect(fs.readFileSync(path.join(targetDir, "local-media-gen", "SKILL.md"), "utf8")).toContain("Wan2.2");
+  });
+
   it("preserves a user-customized skill file when overwrite is false", () => {
     const targetDir = fs.mkdtempSync(path.join(os.tmpdir(), "spark-skills-custom-"));
     installStarterSkillPack({ sourceDir: packDir, targetDir, overwrite: false });

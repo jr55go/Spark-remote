@@ -106,6 +106,13 @@ describe("starter skill pack", () => {
     expect(documented).toContain("http://127.0.0.1:8787/api/models");
     expect(documented).toContain("/api/media");
     expect(documented).toContain("/tmp/opencode");
+    expect(documented).toContain("128 GB unified LPDDR5X");
+    expect(documented).toContain("aarch64");
+    expect(documented).toContain("FLUX.1-schnell");
+    expect(documented).toContain("Wan2.2");
+    const agents = fs.readFileSync(path.join(repoRoot, "deploy", "AGENTS.md.example"), "utf8");
+    expect(agents).toContain("GB10 Grace Blackwell Superchip");
+    expect(agents).toContain("128 GB unified LPDDR5X");
     const searchSource = fs.readFileSync(path.join(packDir, "web-search", "search.py"), "utf8");
     expect(searchSource).toContain("SEARXNG_URL");
     expect(searchSource).toContain("hn.algolia.com");

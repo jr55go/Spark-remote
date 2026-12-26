@@ -82,9 +82,9 @@ export const api = {
   prompt: (
     settings: SettingsState,
     id: string,
-    body: { text: string; mode: "plan" | "build"; model?: ModelRef },
+    body: { text: string; mode: "plan" | "build"; model?: ModelRef; interrupt?: boolean },
   ) =>
-    request<{ ok: true; routed?: { providerID: string; id: string; category: string; reason: string } }>(
+    request<{ ok: true; aborted?: boolean; routed?: { providerID: string; id: string; category: string; reason: string } }>(
       settings,
       `/api/sessions/${id}/prompt`,
       {
@@ -92,8 +92,10 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
+  abort: (settings: SettingsState, id: string) =>
+    request<{ ok: true; aborted: true }>(settings, `/api/sessions/${id}/abort`, { method: "POST", body: "{}" }),
   interrupt: (settings: SettingsState, id: string) =>
-    request<{ ok: true }>(settings, `/api/sessions/${id}/interrupt`, { method: "POST", body: "{}" }),
+    request<{ ok: true; aborted?: boolean }>(settings, `/api/sessions/${id}/interrupt`, { method: "POST", body: "{}" }),
   setMode: (settings: SettingsState, id: string, mode: "plan" | "build") =>
     request<{ ok: true }>(settings, `/api/sessions/${id}/mode`, {
       method: "POST",

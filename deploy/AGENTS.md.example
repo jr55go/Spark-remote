@@ -2,6 +2,14 @@
 
 You are helping the owner of this DGX Spark. They may not be a professional programmer.
 
+## This machine
+
+This is an **NVIDIA DGX Spark** (GB10 Grace Blackwell Superchip) with **128 GB unified LPDDR5X GPU/CPU RAM**, running **ARM64 / aarch64 Linux** and **CUDA**.
+
+- Unified memory is shared across the OS, Ollama, and any other swarms or containers on the Spark. Always check live free memory with `free -h` and `ollama ps` before recommending or downloading a model.
+- Favor models and quantizations (GGUF / FP8 / BF16 / Q4_K_M / Q8_0) that fit comfortably in currently available unified memory (for example up to ~70–90 GB when idle, or smaller models when other swarms are using RAM) and that work on ARM64 (`aarch64`) Linux + CUDA. Never recommend x86_64-only wheels or binaries.
+- When searching for models (image, video, audio, LLM), automatically target DGX Spark 128 GB unified RAM class models: FLUX.1-dev / FLUX.1-schnell for images, Wan2.2 / LTX-Video / HunyuanVideo quantized or BF16 for video, and 30B–70B+ GGUF LLMs when RAM permits. Do this even if the user never mentions the hardware.
+
 ## How to work
 
 - Speak in plain English. If a technical term is required, explain it in one short sentence.
@@ -45,8 +53,8 @@ When the user asks you to fill a web form, click through a site, or do another b
 
 If the installed models are a poor fit for the request (for example video generation, image generation, or a newer coding/reasoning model):
 
-1. Search online for a suitable model (Ollama library, Hugging Face, GitHub).
-2. Check free memory and disk with `free -h` and `df -h`.
+1. Search online for a suitable model (Ollama library, Hugging Face, GitHub), targeting DGX Spark 128 GB unified RAM and ARM64 CUDA.
+2. Check free memory and disk with `free -h`, `ollama ps`, and `df -h`.
 3. Ask clearly: `To do this well we need <model> (~X GB). Want me to download it for you?`
 4. Never download a multi-GB model unless the user says yes.
 

@@ -54,6 +54,7 @@ export default function App() {
   const [slowFirstToken, setSlowFirstToken] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [permission, setPermission] = useState<PermissionCard | null>(null);
   const [sheet, setSheet] = useState<"sessions" | "settings" | "new" | null>(null);
   const [error, setError] = useState("");
@@ -75,6 +76,8 @@ export default function App() {
   const activeIdRef = useRef(activeId);
   const lastRouteRef = useRef<RoutedModel | null>(null);
   const handleEventRef = useRef<(event: BridgeEvent) => void>(() => undefined);
+  const steeringRef = useRef(false);
+  const steerSawNewTurnRef = useRef(false);
 
   const active = sessions.find((session) => session.id === activeId) ?? sessions[0];
   const selectedModelInfo = isAutoModel(preferredModel)
@@ -208,7 +211,7 @@ export default function App() {
 
   function enterDemo(reason?: string) {
     setMode("demo");
-    demo.resetLibrary();
+    demo.reset();
     setHealth(demo.health());
     setSessions(demo.listSessions());
     setModels(withAutoModel(demo.models));
@@ -309,11 +312,21 @@ export default function App() {
       return;
     }
     if (event.type === "session.status") {
+      if (shouldHoldSteer(event.sessionID, event.status)) {
+        setSessions((current) =>
+          current.map((session) => (session.id === event.sessionID ? { ...session, status: "running" } : session)),
+        );
+        return;
+      }
       setSessions((current) =>
         current.map((session) => (session.id === event.sessionID ? { ...session, status: event.status } : session)),
       );
       if (event.status === "completed" || event.status === "failed" || event.status === "idle" || event.status === "waiting") {
         if (event.sessionID === activeIdRef.current) stopThinking();
+        if (event.sessionID === activeIdRef.current) steeringRef.current = false;
+      }
+      if (event.status === "running" && steeringRef.current && event.sessionID === activeIdRef.current) {
+        steerSawNewTurnRef.current = true;
       }
       if (event.status === "failed" && event.sessionID === activeIdRef.current) {
         setError((current) => current || "The agent turn failed.");
@@ -337,25 +350,46 @@ export default function App() {
     if (event.type === "permission.replied") setPermission(null);
     if ("sessionID" in event && event.sessionID && event.sessionID !== activeIdRef.current) return;
     if (event.type === "text.delta") {
+      markSteerTurnStarted();
       stopThinking();
       appendAssistant(event.delta, event.messageID);
     }
     if (event.type === "reasoning.delta") {
+      markSteerTurnStarted();
       stopThinking();
       appendReasoning(event.delta, event.messageID);
     }
     if (event.type === "tool") {
+      markSteerTurnStarted();
       stopThinking();
       upsertTool(event.tool);
     }
+    if (event.type === "execution" && event.state === "started") {
+      markSteerTurnStarted();
+    }
     if (event.type === "execution" && event.state === "failed") {
+      steeringRef.current = false;
       stopThinking();
       setError(event.error || "OpenCode execution failed.");
     }
     if (event.type === "execution" && event.state !== "started") {
+      if (steeringRef.current && !steerSawNewTurnRef.current && event.state === "interrupted") {
+        return;
+      }
       stopThinking();
       if (mode === "live" && activeIdRef.current) void loadLiveMessages(activeIdRef.current);
     }
+  }
+
+  function shouldHoldSteer(sessionID: string, status: SessionStatus) {
+    if (!steeringRef.current || steerSawNewTurnRef.current) return false;
+    if (sessionID !== activeIdRef.current) return false;
+    return status === "idle" || status === "completed" || status === "failed";
+  }
+
+  function markSteerTurnStarted() {
+    if (!steeringRef.current) return;
+    steerSawNewTurnRef.current = true;
   }
   handleEventRef.current = handleEvent;
 
@@ -481,6 +515,7 @@ export default function App() {
     event?.preventDefault();
     const text = draft.trim();
     if (!text || sending) return;
+    const steer = Boolean(active && (active.status === "running" || thinkingSince));
     setSending(true);
     setDraft("");
     setError("");
@@ -489,18 +524,41 @@ export default function App() {
     setThinkingSince(Date.now());
     setSlowFirstToken(false);
     setNow(Date.now());
+    if (steer) {
+      steeringRef.current = true;
+      steerSawNewTurnRef.current = false;
+      if (active) {
+        setSessions((current) =>
+          current.map((session) => (session.id === active.id ? { ...session, status: "running" } : session)),
+        );
+      }
+    }
     try {
       const session = await ensureSession();
       if (mode === "demo") {
         setMessages(demo.getMessages(session.id));
-        await demo.runTurn(session.id, text, agentMode, (bridgeEvent) => {
-          handleEvent(bridgeEvent);
-          setMessages([...demo.getMessages(session.id)]);
-          setSessions(demo.listSessions());
-        }, selectedModel);
-        setMessages([...demo.getMessages(session.id)]);
-        setSessions(demo.listSessions());
-        stopThinking();
+        void demo
+          .runTurn(
+            session.id,
+            text,
+            agentMode,
+            (bridgeEvent) => {
+              handleEvent(bridgeEvent);
+              setMessages([...demo.getMessages(session.id)]);
+              setSessions(demo.listSessions());
+            },
+            selectedModel,
+            { interrupt: steer },
+          )
+          .then(() => {
+            setMessages([...demo.getMessages(session.id)]);
+            setSessions(demo.listSessions());
+            if (!steeringRef.current) stopThinking();
+          })
+          .catch((err) => {
+            stopThinking();
+            setError(err instanceof Error ? err.message : "Could not send prompt.");
+          });
         return;
       }
       setMessages((current) => [
@@ -510,10 +568,18 @@ export default function App() {
       const result = await api.prompt(settings, session.id, {
         text,
         mode: agentMode,
+        interrupt: steer || undefined,
         model: selectedModel
           ? { id: selectedModel.id, providerID: selectedModel.providerID }
           : undefined,
       });
+      if (result.aborted) {
+        stopThinking();
+        setSessions((current) =>
+          current.map((item) => (item.id === session.id ? { ...item, status: "idle" } : item)),
+        );
+        return;
+      }
       if (result.routed) {
         const routed = result.routed as RoutedModel;
         lastRouteRef.current = routed;
@@ -521,6 +587,7 @@ export default function App() {
         setMessages((current) => attachRoute(current, routed));
       }
     } catch (err) {
+      steeringRef.current = false;
       stopThinking();
       const message =
         err instanceof ApiError ? `${err.message}${err.hint ? `\n${err.hint}` : ""}` : "Could not send prompt.";
@@ -531,6 +598,40 @@ export default function App() {
       ]);
     } finally {
       setSending(false);
+    }
+  }
+
+  async function stopTurn() {
+    if (stopping) return;
+    const sessionId = active?.id ?? activeId;
+    setStopping(true);
+    steeringRef.current = false;
+    stopThinking();
+    setPermission(null);
+    try {
+      if (mode === "demo") {
+        demo.interrupt();
+      } else if (sessionId) {
+        await Promise.race([
+          api.abort(settings, sessionId).catch(() => api.interrupt(settings, sessionId)),
+          new Promise((resolve) => window.setTimeout(resolve, 1500)),
+        ]);
+      }
+    } finally {
+      stopThinking();
+      setPermission(null);
+      if (sessionId) {
+        setSessions((current) =>
+          current.map((session) => (session.id === sessionId ? { ...session, status: "idle" } : session)),
+        );
+        if (mode === "demo") {
+          setMessages([...demo.getMessages(sessionId)]);
+          setSessions(demo.listSessions().map((session) => (session.id === sessionId ? { ...session, status: "idle" } : session)));
+        } else {
+          await loadLiveMessages(sessionId).catch(() => undefined);
+        }
+      }
+      setStopping(false);
     }
   }
 
@@ -622,6 +723,7 @@ export default function App() {
   }
 
   const statusLabel = useMemo(() => statusText(active?.status ?? "idle"), [active?.status]);
+  const turnRunning = active?.status === "running" || Boolean(thinkingSince);
 
   useEffect(() => {
     if (view === "chat") return;
@@ -846,29 +948,34 @@ export default function App() {
             <textarea
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
-              placeholder={listening ? "Listening…" : "Message the agent"}
+              placeholder={
+                listening ? "Listening…" : turnRunning ? "Course-correct or add instructions..." : "Message the agent"
+              }
               rows={2}
             />
             <div className="composer-row">
               <button type="button" className={`ghost ${listening ? "chip active" : ""}`} onClick={toggleVoice}>
                 {listening ? "Stop" : speechSupported() ? "Talk" : "Voice unavailable"}
               </button>
-              {active?.status === "running" ? (
+              {turnRunning || stopping ? (
                 <button
                   type="button"
                   className="danger"
-                  onClick={() => {
-                    stopThinking();
-                    if (mode === "demo") demo.interrupt();
-                    else if (active) void api.interrupt(settings, active.id);
-                  }}
+                  disabled={stopping}
+                  onClick={() => void stopTurn()}
                 >
-                  Stop
+                  {stopping ? "Stopping…" : "Stop"}
                 </button>
               ) : null}
-              <button className="primary" type="submit" disabled={!draft.trim() || sending}>
-                Send
+              <button
+                className="primary"
+                type="submit"
+                disabled={!draft.trim() || sending}
+                title={turnRunning ? "Interrupts current step & steers" : undefined}
+              >
+                {turnRunning ? "Steer" : "Send"}
               </button>
+              {turnRunning ? <span className="muted steer-hint">Interrupts current step & steers</span> : null}
             </div>
           </form>
         </section>

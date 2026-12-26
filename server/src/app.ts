@@ -12,16 +12,19 @@ import {
 } from "./automations.js";
 import type { BridgeConfig } from "./config.js";
 import { listDirectories } from "./folders.js";
-import { buildHealth } from "./health.js";
+import { buildHealth, readMemoryStats } from "./health.js";
 import { EventHub } from "./hub.js";
 import {
+  buildHardwareContextNote,
   buildMediaContextNote,
   detectLocalGenerators,
   detectMediaRequest,
+  detectModelDiscoveryRequest,
   stripMediaContext,
   wrapPromptWithMediaContext,
   type MediaProbe,
 } from "./media-capabilities.js";
+import { annotateModelsWithToolSupport, modelSupportsTools } from "./ollama-capabilities.js";
 import { allowedMediaRoots, contentTypeFor, resolveSafeMediaPath } from "./media-files.js";
 import {
   chooseAutoModel,
@@ -55,7 +58,6 @@ import {
   normalizeProjects,
   normalizeSession,
 } from "./normalize.js";
-import { annotateModelsWithToolSupport } from "./ollama-capabilities.js";
 import { OpenCodeClient, OpenCodeError, unwrapData } from "./opencode.js";
 import type { AgentMode } from "./types.js";
 
@@ -74,6 +76,7 @@ export interface AppDeps {
   hub?: EventHub;
   autoRouteContext?: () => Promise<AutoRouteContext>;
   mediaProbe?: MediaProbe | (() => Promise<MediaProbe> | MediaProbe);
+  readMemory?: () => Promise<import("./types.js").MemoryStats>;
   modelSync?: ModelSyncRuntime;
   autoInstallSkills?: boolean;
   starterSkillsDir?: string;
@@ -83,6 +86,7 @@ export function createApp(deps: AppDeps) {
   const { config } = deps;
   const client = deps.client ?? new OpenCodeClient(config);
   const hub = deps.hub ?? new EventHub(client);
+  const sessionPromptAborts = new Map<string, AbortController>();
   const automationFallback = new AutomationFallbackStore();
   const modelSync = deps.modelSync ?? {};
   const runModelSync = modelSync.sync ?? syncOllamaModelsToOpencodeConfig;
@@ -339,17 +343,31 @@ export function createApp(deps: AppDeps) {
         return;
       }
       const sessionID = encodeURIComponent(req.params.id);
+      const interrupt = Boolean(req.body?.interrupt);
       const mode = req.body?.mode === "plan" || req.body?.mode === "build" ? (req.body.mode as AgentMode) : undefined;
       let routed: AutoModelChoice | undefined;
       let model = req.body?.model;
+      const session = normalizeSession(unwrapData(await client.request("GET", `/api/session/${sessionID}`)));
+      if (interrupt) {
+        abortInFlightPrompt(sessionPromptAborts, req.params.id);
+        await abortOpenCodeSession(client, sessionID);
+        await waitForSessionSettled(client, req.params.id, 1500);
+      }
       if (isAutoModel(model, req.body?.autoModel)) {
-        const session = normalizeSession(unwrapData(await client.request("GET", `/api/session/${sessionID}`)));
-        routed = await resolveAutoModel(deps, config, client, {
-          text,
-          mode: mode ?? "build",
-          directory: session.directory,
-        });
-        model = routed.model;
+        const sticky = interrupt
+          ? await reuseSessionModelForInterrupt(deps, config, client, session)
+          : undefined;
+        if (sticky) {
+          routed = sticky;
+          model = sticky.model;
+        } else {
+          routed = await resolveAutoModel(deps, config, client, {
+            text,
+            mode: mode ?? "build",
+            directory: session.directory,
+          });
+          model = routed.model;
+        }
       }
       if (model?.id && model?.providerID && !isAutoModel(model)) {
         await client.request("POST", `/api/session/${sessionID}/model`, {
@@ -368,20 +386,36 @@ export function createApp(deps: AppDeps) {
         });
       }
       if (mode) {
-        const session = normalizeSession(
+        const latest = normalizeSession(
           unwrapData(await client.request("GET", `/api/session/${sessionID}`)),
         );
-        const agents = await loadAgents(client, session.directory);
+        const agents = await loadAgents(client, latest.directory);
         const agent = pickAgent(agents, mode);
         if (agent) {
           await client.request("POST", `/api/session/${sessionID}/agent`, { body: { agent } });
         }
       }
-      const forwarded = await maybeWrapMediaPrompt(deps, config, text);
-      const payload = await client.request("POST", `/api/session/${sessionID}/prompt`, {
-        body: { text: forwarded },
-        timeoutMs: 60000,
-      });
+      const forwarded = await maybeWrapRuntimePrompt(deps, config, text);
+      const promptAbort = new AbortController();
+      sessionPromptAborts.set(req.params.id, promptAbort);
+      let payload: unknown;
+      try {
+        payload = await client.request("POST", `/api/session/${sessionID}/prompt`, {
+          body: { text: forwarded },
+          timeoutMs: 60000,
+          signal: promptAbort.signal,
+        });
+      } catch (error) {
+        if (promptAbort.signal.aborted) {
+          res.json({ ok: true, aborted: true });
+          return;
+        }
+        throw error;
+      } finally {
+        if (sessionPromptAborts.get(req.params.id) === promptAbort) {
+          sessionPromptAborts.delete(req.params.id);
+        }
+      }
       hub.broadcast({ type: "session.status", sessionID: req.params.id, status: "running" });
       res.json({
         ok: true,
@@ -402,16 +436,21 @@ export function createApp(deps: AppDeps) {
     }
   });
 
-  api.post("/sessions/:id/interrupt", async (req, res, next) => {
+  const stopSession = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      await client.request("POST", `/api/session/${encodeURIComponent(req.params.id)}/interrupt`, {
-        body: {},
-      });
-      res.json({ ok: true });
+      const sessionID = encodeURIComponent(req.params.id);
+      abortInFlightPrompt(sessionPromptAborts, req.params.id);
+      await abortOpenCodeSession(client, sessionID, { allowIdle: true });
+      hub.broadcast({ type: "execution", sessionID: req.params.id, state: "interrupted" });
+      hub.broadcast({ type: "session.status", sessionID: req.params.id, status: "idle" });
+      res.json({ ok: true, aborted: true });
     } catch (error) {
       next(error);
     }
-  });
+  };
+
+  api.post("/sessions/:id/abort", stopSession);
+  api.post("/sessions/:id/interrupt", stopSession);
 
   api.post("/sessions/:id/mode", async (req, res, next) => {
     try {
@@ -746,12 +785,115 @@ async function resolveAutoModel(
   });
 }
 
-async function maybeWrapMediaPrompt(deps: AppDeps, config: BridgeConfig, text: string): Promise<string> {
+async function maybeWrapRuntimePrompt(deps: AppDeps, config: BridgeConfig, text: string): Promise<string> {
   const media = detectMediaRequest(text);
-  if (!media) return text;
+  const discovery = detectModelDiscoveryRequest(text);
+  if (!media && !discovery) return text;
   const probe = await resolveMediaProbe(deps, config);
-  const generators = await detectLocalGenerators(probe);
-  return wrapPromptWithMediaContext(text, buildMediaContextNote(media.kind, generators));
+  const memory = probe.memory ?? (await (deps.readMemory ?? readMemoryStats)().catch(() => undefined));
+  if (media) {
+    const generators = await detectLocalGenerators(probe);
+    return wrapPromptWithMediaContext(text, buildMediaContextNote(media.kind, generators, memory));
+  }
+  return wrapPromptWithMediaContext(text, buildHardwareContextNote(memory));
+}
+
+function abortInFlightPrompt(sessionPromptAborts: Map<string, AbortController>, sessionID: string): void {
+  const pending = sessionPromptAborts.get(sessionID);
+  if (!pending) return;
+  pending.abort();
+  sessionPromptAborts.delete(sessionID);
+}
+
+async function abortOpenCodeSession(
+  client: OpenCodeClient,
+  sessionID: string,
+  options: { allowIdle?: boolean } = {},
+): Promise<void> {
+  try {
+    await client.request("POST", `/api/session/${sessionID}/abort`, { body: {}, timeoutMs: 8000 });
+  } catch (error) {
+    if (error instanceof OpenCodeError && (error.status === 404 || error.status === 405 || error.status === 501)) {
+      try {
+        await client.request("POST", `/api/session/${sessionID}/interrupt`, { body: {}, timeoutMs: 8000 });
+        return;
+      } catch (interruptError) {
+        if (options.allowIdle && isIdleAbortError(interruptError)) return;
+        throw interruptError;
+      }
+    }
+    if (options.allowIdle && isIdleAbortError(error)) return;
+    throw error;
+  }
+}
+
+function isIdleAbortError(error: unknown): boolean {
+  if (!(error instanceof OpenCodeError)) return false;
+  if (error.status === 404 || error.status === 409) return true;
+  return /idle|not running|already (stopped|aborted|interrupted)|nothing was running/i.test(error.message);
+}
+
+async function waitForSessionSettled(client: OpenCodeClient, sessionID: string, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let delay = 50;
+  while (Date.now() < deadline) {
+    const settled = await sessionLooksSettled(client, sessionID);
+    if (settled) return;
+    await sleep(Math.min(delay, Math.max(0, deadline - Date.now())));
+    delay = Math.min(delay * 2, 250);
+  }
+}
+
+async function sessionLooksSettled(client: OpenCodeClient, sessionID: string): Promise<boolean> {
+  try {
+    const activePayload = await client.request<unknown>("GET", "/api/session/active");
+    const active = unwrapData<Record<string, unknown>>(activePayload) ?? {};
+    if (active && typeof active === "object" && sessionID in active && active[sessionID]) {
+      return false;
+    }
+  } catch {
+    // Fall through to the session document.
+  }
+  try {
+    const session = normalizeSession(
+      unwrapData(await client.request("GET", `/api/session/${encodeURIComponent(sessionID)}`)),
+    );
+    return session.status !== "running";
+  } catch {
+    return false;
+  }
+}
+
+async function reuseSessionModelForInterrupt(
+  deps: AppDeps,
+  config: BridgeConfig,
+  client: OpenCodeClient,
+  session: { directory?: string; model?: { id: string; providerID: string } },
+): Promise<AutoModelChoice | undefined> {
+  const current = session.model;
+  if (!current?.id || !current.providerID || isAutoModel(current)) return undefined;
+  const context = deps.autoRouteContext
+    ? await deps.autoRouteContext()
+    : await loadLiveAutoRouteContext(config, client, session.directory);
+  const match =
+    context.models.find((item) => item.id === current.id && item.providerID === current.providerID) ??
+    context.models.find((item) => item.id === current.id || item.modelID === current.id);
+  if (!match || !modelSupportsTools(match)) return undefined;
+  const loaded = context.loaded.some(
+    (item) => item.name === match.id || item.name === match.modelID || item.name === current.id,
+  );
+  return {
+    model: { providerID: match.providerID, id: match.id },
+    category: "chat",
+    reason: loaded
+      ? `Keeping the already-loaded session model ${match.id} for course correction so unified RAM stays unchanged.`
+      : `Keeping the active session model ${match.id} for course correction instead of loading a second model.`,
+    label: match.id,
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function resolveMediaProbe(deps: AppDeps, config: BridgeConfig): Promise<MediaProbe> {

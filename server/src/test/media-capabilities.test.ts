@@ -6,6 +6,7 @@ import {
   buildMediaContextNote,
   detectLocalGenerators,
   detectMediaRequest,
+  detectModelDiscoveryRequest,
   stripMediaContext,
   wrapPromptWithMediaContext,
 } from "../media-capabilities.js";
@@ -39,6 +40,13 @@ describe("detectMediaRequest", () => {
     expect(detectMediaRequest("Fix the TypeScript login bug")).toBeNull();
     expect(detectMediaRequest("Create a React component that shows an image")).toBeNull();
     expect(detectMediaRequest("hi")).toBeNull();
+  });
+
+  it("detects model discovery asks", () => {
+    expect(detectModelDiscoveryRequest("download a video model that fits this machine")).toBe(true);
+    expect(detectModelDiscoveryRequest("which LLM should I pull for coding?")).toBe(true);
+    expect(detectModelDiscoveryRequest("hi")).toBe(false);
+    expect(detectModelDiscoveryRequest("Fix the TypeScript login bug")).toBe(false);
   });
 });
 
@@ -77,6 +85,8 @@ describe("media context notes", () => {
     expect(note).toMatch(/No local image generator was found/);
     expect(note).toMatch(/free -h/);
     expect(note).toMatch(/FLUX\.1-schnell/);
+    expect(note).toMatch(/128 GB unified LPDDR5X/);
+    expect(note).toMatch(/aarch64/);
     expect(note).toMatch(/Want me to download and set up/);
     const wrapped = wrapPromptWithMediaContext("create an image of a dog", note);
     expect(stripMediaContext(wrapped)).toBe("create an image of a dog");
@@ -88,6 +98,17 @@ describe("media context notes", () => {
     ]);
     expect(note).toMatch(/ComfyUI/);
     expect(note).toMatch(/\/tmp\/opencode\//);
+  });
+
+  it("includes live unified RAM when meminfo stats are available", () => {
+    const note = buildMediaContextNote("video", [], {
+      totalBytes: 128 * 1024 ** 3,
+      usedBytes: 48 * 1024 ** 3,
+      availableBytes: 80 * 1024 ** 3,
+      usedPercent: 37.5,
+    });
+    expect(note).toMatch(/80\.0 GB free of 128\.0 GB/);
+    expect(note).toMatch(/Wan2\.2/);
   });
 });
 

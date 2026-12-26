@@ -18,15 +18,20 @@ export function json(res: http.ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-export async function startMockOpenCode(options: { automations?: boolean } = {}) {
+export async function startMockOpenCode(options: { automations?: boolean; hangPrompt?: boolean } = {}) {
   const sessions = new Map<string, Record<string, unknown>>();
   const automations = new Map<string, Record<string, unknown>>();
   const commands: string[] = [];
   const prompts: string[] = [];
   const modelUpdates: Array<Record<string, unknown>> = [];
+  const calls: Array<{ method: string; path: string }> = [];
+  const interrupts: string[] = [];
+  let running = false;
+  const hangWaiters: Array<() => void> = [];
   const automationsEnabled = options.automations !== false;
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    calls.push({ method: req.method ?? "GET", path: url.pathname });
     const auth = req.headers.authorization ?? "";
     if (auth !== `Basic ${Buffer.from("opencode:secret").toString("base64")}`) {
       json(res, 401, { message: "unauthorized" });
@@ -113,7 +118,7 @@ export async function startMockOpenCode(options: { automations?: boolean } = {})
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/session/active") {
-      json(res, 200, { data: {} });
+      json(res, 200, { data: running ? { ses_test: { type: "running" } } : {} });
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/session") {
@@ -135,7 +140,17 @@ export async function startMockOpenCode(options: { automations?: boolean } = {})
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/session/ses_test") {
-      json(res, 200, { data: sessions.get("ses_test") });
+      const session = sessions.get("ses_test") ?? {};
+      json(res, 200, {
+        data: {
+          ...session,
+          time: {
+            ...((session.time as Record<string, unknown> | undefined) ?? {}),
+            busy: running ? Date.now() : undefined,
+            idle: running ? undefined : Date.now(),
+          },
+        },
+      });
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/session/ses_test/message") {
@@ -167,7 +182,26 @@ export async function startMockOpenCode(options: { automations?: boolean } = {})
     if (req.method === "POST" && url.pathname === "/api/session/ses_test/prompt") {
       const body = await readBody(req);
       prompts.push(String(body.text ?? ""));
+      running = true;
+      if (options.hangPrompt) {
+        await new Promise<void>((resolve) => {
+          const done = () => resolve();
+          hangWaiters.push(done);
+          req.on("close", done);
+        });
+        if (req.destroyed || res.writableEnded) return;
+      }
       json(res, 200, { data: { id: "inb_1", text: body.text ?? "hello" } });
+      return;
+    }
+    if (
+      req.method === "POST" &&
+      (url.pathname === "/api/session/ses_test/abort" || url.pathname === "/api/session/ses_test/interrupt")
+    ) {
+      interrupts.push(url.pathname.endsWith("/abort") ? "abort" : "interrupt");
+      running = false;
+      while (hangWaiters.length) hangWaiters.pop()?.();
+      json(res, 200, url.pathname.endsWith("/abort") ? true : { interrupted: true });
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/session/ses_test/agent") {
@@ -280,6 +314,8 @@ export async function startMockOpenCode(options: { automations?: boolean } = {})
     commands,
     prompts,
     modelUpdates,
+    calls,
+    interrupts,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.closeAllConnections?.();

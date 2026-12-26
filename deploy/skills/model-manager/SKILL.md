@@ -7,6 +7,14 @@ description: Search Ollama and Hugging Face for a suitable model, compare size a
 
 Use this skill when the installed models are a poor fit, or the user asks to download, switch, or compare a model.
 
+## Hardware profile (always apply)
+
+This machine is an **NVIDIA DGX Spark** (GB10 Grace Blackwell Superchip) with **128 GB unified LPDDR5X GPU/CPU RAM**, **ARM64 / aarch64 Linux**, and **CUDA**. Apply this automatically; the user does not need to mention it.
+
+- Unified memory is shared across the OS, Ollama, and any other swarms or containers. Always check live free memory with `free -h` and `ollama ps` before recommending or downloading a model.
+- Favor models and quantizations (GGUF / FP8 / BF16 / Q4_K_M / Q8_0) that fit comfortably in currently available unified memory (for example up to ~70–90 GB when idle, or smaller models when other swarms are using RAM) and that work on ARM64 (`aarch64`) Linux + CUDA. Never recommend x86_64-only wheels or binaries.
+- When searching for models (image, video, audio, LLM), automatically target DGX Spark 128 GB unified RAM class models: FLUX.1-dev / FLUX.1-schnell for images, Wan2.2 / LTX-Video / HunyuanVideo quantized or BF16 for video, and 30B–70B+ GGUF LLMs when RAM permits.
+
 ## 1. See what is already installed
 
 ```bash
@@ -47,7 +55,7 @@ If those commands fail, search with `web-search` and then `--fetch` the model pa
 
 ## 3. Compare size against this Spark
 
-Read the model size from the library page or API. Compare it with `free -h` and `df -h`. Leave headroom: a model should fit in available unified memory with room for the OS and OpenCode.
+Read the model size from the library page or API. Compare it with `free -h`, `ollama ps`, and `df -h`. Leave headroom: a model should fit in available unified memory with room for the OS, OpenCode, and any other loaded swarms. Prefer GGUF / FP8 / BF16 / Q4_K_M / Q8_0 builds that run on aarch64 CUDA.
 
 ## 4. Ask before a multi-GB pull
 
