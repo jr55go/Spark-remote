@@ -42,6 +42,14 @@ is_stock_spark_agents() {
   local file="$1"
   [[ -f "${file}" ]] || return 1
   # Keep user-customized instructions. Refresh only earlier stock Spark Remote copies.
+  if grep -Fq "web-search/search.py" "${file}"; then
+    return 1
+  fi
+  if grep -q "Never download a multi-GB model unless the user says yes" "${file}" \
+    && grep -q "CHANGE_LOG.md" "${file}" \
+    && grep -q "You are helping the owner of this DGX Spark" "${file}"; then
+    return 0
+  fi
   if grep -q "Never download a multi-GB model unless the user says yes" "${file}"; then
     return 1
   fi
@@ -225,6 +233,20 @@ if [[ ! -f "${AGENTS_FILE}" ]]; then
 elif is_stock_spark_agents "${AGENTS_FILE}"; then
   echo "==> Updating stock Spark Remote agent instructions"
   cp "${ROOT}/deploy/AGENTS.md.example" "${AGENTS_FILE}"
+fi
+
+echo "==> Installing starter OpenCode skills"
+mkdir -p "${HOME}/.config/opencode/skills"
+if [[ -d "${ROOT}/deploy/skills" ]]; then
+  for skill_dir in "${ROOT}/deploy/skills/"*; do
+    [[ -d "${skill_dir}" && -f "${skill_dir}/SKILL.md" ]] || continue
+    skill_name="$(basename "${skill_dir}")"
+    dest="${HOME}/.config/opencode/skills/${skill_name}"
+    if [[ ! -d "${dest}" ]]; then
+      cp -a "${skill_dir}" "${dest}"
+    fi
+    find "${dest}" -type f \( -name '*.py' -o -name '*.sh' \) -exec chmod +x {} +
+  done
 fi
 
 echo "==> Installing systemd user units"

@@ -16,6 +16,58 @@ import type {
   ToolActivity,
 } from "./types";
 
+const STARTER_SKILLS: SkillInfo[] = [
+  {
+    id: "web-search",
+    name: "web-search",
+    description: "Search the live web and fetch webpage text with a local keyless Python helper.",
+    source: "global",
+    location: "~/.config/opencode/skills/web-search/SKILL.md",
+  },
+  {
+    id: "browser-automation",
+    name: "browser-automation",
+    description: "Drive local headless Chromium or Playwright for screenshots and forms.",
+    source: "global",
+    location: "~/.config/opencode/skills/browser-automation/SKILL.md",
+  },
+  {
+    id: "local-media-gen",
+    name: "local-media-gen",
+    description: "Check local image and video generators and save outputs under /tmp/opencode.",
+    source: "global",
+    location: "~/.config/opencode/skills/local-media-gen/SKILL.md",
+  },
+  {
+    id: "model-manager",
+    name: "model-manager",
+    description: "Search, compare, and pull local models, then sync them into the WebUI.",
+    source: "global",
+    location: "~/.config/opencode/skills/model-manager/SKILL.md",
+  },
+  {
+    id: "skill-builder",
+    name: "skill-builder",
+    description: "Create a new OpenCode skill when a needed tool is missing, then use it.",
+    source: "global",
+    location: "~/.config/opencode/skills/skill-builder/SKILL.md",
+  },
+  {
+    id: "self-improve-and-revert",
+    name: "self-improve-and-revert",
+    description: "Safely edit a local repo, log the commit, and revert when asked.",
+    source: "global",
+    location: "~/.config/opencode/skills/self-improve-and-revert/SKILL.md",
+  },
+  {
+    id: "dgx-system-ops",
+    name: "dgx-system-ops",
+    description: "Run fast DGX Spark diagnostics for memory, GPU, models, and services.",
+    source: "global",
+    location: "~/.config/opencode/skills/dgx-system-ops/SKILL.md",
+  },
+];
+
 const DEMO_SKILLS: SkillInfo[] = [
   {
     id: "dgx-health",
@@ -207,6 +259,33 @@ export class DemoEngine {
 
   listSkills() {
     return [...this.skills].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  installStarterPack(overwrite = false) {
+    const installed: string[] = [];
+    const updated: string[] = [];
+    const skipped: string[] = [];
+    for (const skill of STARTER_SKILLS) {
+      const index = this.skills.findIndex((item) => item.id === skill.id);
+      if (index < 0) {
+        this.skills.push({ ...skill });
+        installed.push(skill.id);
+        continue;
+      }
+      if (overwrite) {
+        this.skills[index] = { ...skill };
+        updated.push(skill.id);
+        continue;
+      }
+      skipped.push(skill.id);
+    }
+    return {
+      installed,
+      updated,
+      skipped,
+      targetDir: "~/.config/opencode/skills",
+      overwrite,
+    };
   }
 
   addCatalog(url: string) {

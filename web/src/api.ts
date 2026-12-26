@@ -118,6 +118,17 @@ export const api = {
       settings,
       `/api/skills${directory ? `?directory=${encodeURIComponent(directory)}` : ""}`,
     ),
+  installSkillPack: (settings: SettingsState, overwrite = false) =>
+    request<{
+      installed: string[];
+      updated: string[];
+      skipped: string[];
+      targetDir: string;
+      overwrite: boolean;
+    }>(settings, "/api/skills/install-pack", {
+      method: "POST",
+      body: JSON.stringify({ overwrite }),
+    }),
   catalogs: (settings: SettingsState) => request<{ catalogs: string[]; path: string }>(settings, "/api/skills/catalogs"),
   addCatalog: (settings: SettingsState, url: string) =>
     request<{ catalogs: string[]; path: string }>(settings, "/api/skills/catalogs", {

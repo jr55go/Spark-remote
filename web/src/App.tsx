@@ -36,6 +36,7 @@ import type {
 const demo = new DemoEngine();
 const WAITING_FOR_FIRST_TOKEN =
   "Still waiting for the first token. A large local model may still be loading into unified memory — check the RAM chip if this stays quiet.";
+const LIVE_STREAM_DISCONNECTED = "Live event stream disconnected. Demo Mode stays available in Settings.";
 
 export default function App() {
   const [settings, setSettings] = useState<SettingsState>(() => loadSettings());
@@ -117,19 +118,56 @@ export default function App() {
 
   useEffect(() => {
     if (mode !== "live") return;
-    const source = new EventSource(api.eventsUrl(settings));
-    source.onmessage = (event) => {
-      try {
-        handleEventRef.current(JSON.parse(event.data) as BridgeEvent);
-      } catch {
-        // Ignore keep-alives and malformed frames.
-      }
+    let closed = false;
+    let source: EventSource | null = null;
+    let retryTimer = 0;
+    let attempt = 0;
+
+    const clearDisconnectBanner = () => {
+      setError((current) => (current === LIVE_STREAM_DISCONNECTED ? "" : current));
     };
-    source.onerror = () => {
-      setThinkingSince(null);
-      setError("Live event stream disconnected. Demo Mode stays available in Settings.");
+
+    const connect = () => {
+      if (closed) return;
+      window.clearTimeout(retryTimer);
+      source?.close();
+      const next = new EventSource(api.eventsUrl(settings));
+      source = next;
+      next.onopen = () => {
+        attempt = 0;
+        clearDisconnectBanner();
+      };
+      next.onmessage = (event) => {
+        clearDisconnectBanner();
+        try {
+          handleEventRef.current(JSON.parse(event.data) as BridgeEvent);
+        } catch {
+          // Ignore keep-alives and malformed frames.
+        }
+      };
+      next.onerror = () => {
+        if (closed || source !== next) return;
+        setThinkingSince(null);
+        setError(LIVE_STREAM_DISCONNECTED);
+        next.close();
+        const delay = Math.min(30000, 1000 * 2 ** attempt);
+        attempt += 1;
+        retryTimer = window.setTimeout(connect, delay);
+      };
     };
-    return () => source.close();
+
+    const onVisible = () => {
+      if (document.visibilityState === "visible") connect();
+    };
+
+    connect();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      closed = true;
+      window.clearTimeout(retryTimer);
+      document.removeEventListener("visibilitychange", onVisible);
+      source?.close();
+    };
   }, [mode, settings.bridgeUrl, settings.token]);
 
   useEffect(() => {
@@ -615,6 +653,23 @@ export default function App() {
     }
   }
 
+  async function installStarterPack(overwrite = false) {
+    setLibraryError("");
+    try {
+      if (mode === "demo") {
+        demo.installStarterPack(overwrite);
+        setSkills(demo.listSkills());
+        return;
+      }
+      await api.installSkillPack(settings, overwrite);
+      await loadLibrary("live");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Could not install starter skills.";
+      setLibraryError(message);
+      throw err instanceof Error ? err : new Error(message);
+    }
+  }
+
   async function removeCatalog(url: string) {
     setLibraryError("");
     try {
@@ -721,6 +776,7 @@ export default function App() {
             onInsert={insertSkill}
             onAddCatalog={addCatalog}
             onRemoveCatalog={removeCatalog}
+            onInstallPack={installStarterPack}
           />
         ) : view === "automations" ? (
           <AutomationsView

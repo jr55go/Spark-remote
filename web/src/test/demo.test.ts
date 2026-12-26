@@ -73,6 +73,17 @@ describe("demo health", () => {
 });
 
 describe("demo library", () => {
+  it("installs the starter skill pack in demo mode", () => {
+    const engine = new DemoEngine();
+    const first = engine.installStarterPack(false);
+    expect(first.installed).toEqual(
+      expect.arrayContaining(["web-search", "browser-automation", "skill-builder", "dgx-system-ops"]),
+    );
+    expect(engine.listSkills().some((skill) => skill.id === "web-search")).toBe(true);
+    const second = engine.installStarterPack(false);
+    expect(second.skipped).toContain("web-search");
+  });
+
   it("adds catalogs and manages automations", () => {
     const engine = new DemoEngine();
     expect(engine.listSkills().some((skill) => skill.source === "catalog")).toBe(true);
