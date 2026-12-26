@@ -95,7 +95,6 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pendingRef = useRef<PendingAttachment[]>([]);
   pendingRef.current = pending;
-  const appRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const stickToBottomRef = useRef(true);
@@ -128,25 +127,6 @@ export default function App() {
     void refreshConnection();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.bridgeUrl, settings.token, settings.forceDemo]);
-
-  useEffect(() => {
-    const applyViewportHeight = () => {
-      const viewport = window.visualViewport;
-      const height = Math.round(viewport?.height ?? window.innerHeight);
-      const target = appRef.current ?? document.documentElement;
-      target.style.setProperty("--app-height", `${height}px`);
-    };
-    applyViewportHeight();
-    const viewport = window.visualViewport;
-    viewport?.addEventListener("resize", applyViewportHeight);
-    viewport?.addEventListener("scroll", applyViewportHeight);
-    window.addEventListener("resize", applyViewportHeight);
-    return () => {
-      viewport?.removeEventListener("resize", applyViewportHeight);
-      viewport?.removeEventListener("scroll", applyViewportHeight);
-      window.removeEventListener("resize", applyViewportHeight);
-    };
-  }, []);
 
   useEffect(() => {
     scrollMessagesToBottom();
@@ -868,10 +848,6 @@ export default function App() {
     stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
   }
 
-  function focusComposer() {
-    composerRef.current?.focus();
-  }
-
   function addFiles(fileList: FileList | File[] | null) {
     const incoming = [...(fileList ?? [])];
     if (!incoming.length) return;
@@ -1049,7 +1025,7 @@ export default function App() {
   }
 
   return (
-    <div className="app" ref={appRef}>
+    <div className="app">
       <header className="topbar">
         <button className="icon-btn hide-desktop" onClick={() => setSheet("sessions")} aria-label="Open sessions">
           ☰
@@ -1169,21 +1145,7 @@ export default function App() {
             {thinkingSince ? <ThinkingBubble startedAt={thinkingSince} /> : null}
             {permission ? <ApprovalCard permission={permission} onDecide={decide} /> : null}
           </div>
-          <form
-            className="composer"
-            onSubmit={send}
-            onPointerDown={(event) => {
-              const target = event.target as HTMLElement;
-              if (target.closest("button, select, a, input, textarea")) return;
-              markComposerInteracting();
-              focusComposer();
-            }}
-            onClick={(event) => {
-              const target = event.target as HTMLElement;
-              if (target.closest("button, select, a, input, textarea")) return;
-              focusComposer();
-            }}
-          >
+          <form className="composer" onSubmit={send}>
             <div className="composer-row">
               <div className="agent-mode" role="group" aria-label="Agent mode">
                 <span className={`chip ${agentMode === "build" ? "active" : ""}`}>Agent</span>
