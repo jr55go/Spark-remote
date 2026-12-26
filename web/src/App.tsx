@@ -52,7 +52,6 @@ export default function App() {
   const [agentMode, setAgentMode] = useState<AgentMode>("build");
   const [thinkingSince, setThinkingSince] = useState<number | null>(null);
   const [slowFirstToken, setSlowFirstToken] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [permission, setPermission] = useState<PermissionCard | null>(null);
@@ -71,7 +70,12 @@ export default function App() {
   const [syncingModels, setSyncingModels] = useState(false);
   const [syncStatus, setSyncStatus] = useState("");
   const speechRef = useRef<SpeechHandle | null>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const appRef = useRef<HTMLDivElement | null>(null);
+  const messagesRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const composerInteractingRef = useRef(false);
+  const composerInteractTimerRef = useRef(0);
   const liveMessages = useRef<ChatMessage[]>([]);
   const activeIdRef = useRef(activeId);
   const lastRouteRef = useRef<RoutedModel | null>(null);
@@ -100,24 +104,36 @@ export default function App() {
   }, [settings.bridgeUrl, settings.token, settings.forceDemo]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
-  }, [messages, permission, thinkingSince]);
+    const applyViewportHeight = () => {
+      const viewport = window.visualViewport;
+      const height = Math.round(viewport?.height ?? window.innerHeight);
+      const target = appRef.current ?? document.documentElement;
+      target.style.setProperty("--app-height", `${height}px`);
+    };
+    applyViewportHeight();
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", applyViewportHeight);
+    viewport?.addEventListener("scroll", applyViewportHeight);
+    window.addEventListener("resize", applyViewportHeight);
+    return () => {
+      viewport?.removeEventListener("resize", applyViewportHeight);
+      viewport?.removeEventListener("scroll", applyViewportHeight);
+      window.removeEventListener("resize", applyViewportHeight);
+    };
+  }, []);
 
   useEffect(() => {
-    if (!thinkingSince) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 250);
-    return () => window.clearInterval(timer);
-  }, [thinkingSince]);
+    scrollMessagesToBottom();
+  }, [messages, permission, thinkingSince]);
 
   useEffect(() => {
     if (!thinkingSince) {
       setSlowFirstToken(false);
       return;
     }
-    const elapsed = now - thinkingSince;
-    if (elapsed < 25000) return;
-    setSlowFirstToken(true);
-  }, [thinkingSince, now]);
+    const timer = window.setTimeout(() => setSlowFirstToken(true), 25000);
+    return () => window.clearTimeout(timer);
+  }, [thinkingSince]);
 
   useEffect(() => {
     if (mode !== "live") return;
@@ -523,7 +539,8 @@ export default function App() {
     setLastRoute(null);
     setThinkingSince(Date.now());
     setSlowFirstToken(false);
-    setNow(Date.now());
+    stickToBottomRef.current = true;
+    composerInteractingRef.current = false;
     if (steer) {
       steeringRef.current = true;
       steerSawNewTurnRef.current = false;
@@ -731,6 +748,32 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, mode, active?.directory]);
 
+  function markComposerInteracting() {
+    composerInteractingRef.current = true;
+    window.clearTimeout(composerInteractTimerRef.current);
+    composerInteractTimerRef.current = window.setTimeout(() => {
+      composerInteractingRef.current = false;
+    }, 400);
+  }
+
+  function scrollMessagesToBottom() {
+    const el = messagesRef.current;
+    if (!el) return;
+    if (!stickToBottomRef.current) return;
+    if (composerInteractingRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }
+
+  function onMessagesScroll() {
+    const el = messagesRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+  }
+
+  function focusComposer() {
+    composerRef.current?.focus();
+  }
+
   function insertSkill(skill: SkillInfo) {
     setDraft((current) => {
       const mention = `@${skill.id}`;
@@ -838,7 +881,7 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div className="app" ref={appRef}>
       <header className="topbar">
         <button className="icon-btn hide-desktop" onClick={() => setSheet("sessions")} aria-label="Open sessions">
           ☰
@@ -900,7 +943,7 @@ export default function App() {
           ) : null}
           {slowFirstToken && thinkingSince ? <div className="banner warn">{WAITING_FOR_FIRST_TOKEN}</div> : null}
           {error ? <div className="banner warn">{error}</div> : null}
-          <div className="messages">
+          <div className="messages" ref={messagesRef} onScroll={onMessagesScroll}>
             {messages.length === 0 && !thinkingSince ? (
               <div className="empty">Ask a question, or tell the agent what to inspect, build, or fix.</div>
             ) : (
@@ -913,11 +956,24 @@ export default function App() {
               ))
             )}
             {lastRoute && thinkingSince ? <RoutePill routed={lastRoute} /> : null}
-            {thinkingSince ? <ThinkingBubble startedAt={thinkingSince} now={now} /> : null}
+            {thinkingSince ? <ThinkingBubble startedAt={thinkingSince} /> : null}
             {permission ? <ApprovalCard permission={permission} onDecide={decide} /> : null}
-            <div ref={bottomRef} />
           </div>
-          <form className="composer" onSubmit={send}>
+          <form
+            className="composer"
+            onSubmit={send}
+            onPointerDown={(event) => {
+              const target = event.target as HTMLElement;
+              if (target.closest("button, select, a, input, textarea")) return;
+              markComposerInteracting();
+              focusComposer();
+            }}
+            onClick={(event) => {
+              const target = event.target as HTMLElement;
+              if (target.closest("button, select, a, input, textarea")) return;
+              focusComposer();
+            }}
+          >
             <div className="composer-row">
               <div className="agent-mode" role="group" aria-label="Agent mode">
                 <span className={`chip ${agentMode === "build" ? "active" : ""}`}>Agent</span>
@@ -946,12 +1002,18 @@ export default function App() {
               </select>
             </div>
             <textarea
+              ref={composerRef}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
+              onPointerDown={markComposerInteracting}
+              onFocus={markComposerInteracting}
               placeholder={
                 listening ? "Listening…" : turnRunning ? "Course-correct or add instructions..." : "Message the agent"
               }
               rows={2}
+              inputMode="text"
+              enterKeyHint="send"
+              autoComplete="off"
             />
             <div className="composer-row">
               <button type="button" className={`ghost ${listening ? "chip active" : ""}`} onClick={toggleVoice}>
@@ -1401,7 +1463,12 @@ function RamChip({ memory, onOpen }: { memory?: MemoryStats; onOpen: () => void 
   );
 }
 
-function ThinkingBubble({ startedAt, now }: { startedAt: number; now: number }) {
+export function ThinkingBubble({ startedAt }: { startedAt: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
   const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
   return (
     <article className="bubble assistant thinking" aria-live="polite">
