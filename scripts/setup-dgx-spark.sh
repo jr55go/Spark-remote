@@ -38,6 +38,29 @@ need_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
+is_stock_spark_agents() {
+  local file="$1"
+  [[ -f "${file}" ]] || return 1
+  # Keep user-customized instructions. Refresh only earlier stock Spark Remote copies.
+  if grep -q "Never download a multi-GB model unless the user says yes" "${file}"; then
+    return 1
+  fi
+  if grep -q "When asked to build or fix something, choose sensible defaults" "${file}" \
+    && ! grep -q "Work as one unified Agent" "${file}"; then
+    return 0
+  fi
+  if grep -q "Work as one unified Agent" "${file}" \
+    && grep -q "You are helping the owner of this DGX Spark" "${file}" \
+    && grep -q "Prefer small, reversible steps, and keep the project working." "${file}" \
+    && ! grep -q "CHANGE_LOG.md" "${file}"; then
+    local lines
+    lines="$(wc -l < "${file}" | tr -d ' ')"
+    [[ "${lines}" -le 20 ]]
+    return
+  fi
+  return 1
+}
+
 echo "==> Checking host"
 uname -a
 if [[ "$(uname -m)" != "aarch64" && "$(uname -m)" != "arm64" ]]; then
@@ -195,13 +218,13 @@ elif [[ -f "${OPENCODE_JSON}" ]] && grep -q '"providers"' "${OPENCODE_JSON}" && 
   fi
 fi
 
-if [[ ! -f "${HOME}/.config/opencode/AGENTS.md" ]]; then
+AGENTS_FILE="${HOME}/.config/opencode/AGENTS.md"
+if [[ ! -f "${AGENTS_FILE}" ]]; then
   echo "==> Installing plain-English OpenCode agent instructions"
-  cp "${ROOT}/deploy/AGENTS.md.example" "${HOME}/.config/opencode/AGENTS.md"
-elif grep -q "When asked to build or fix something, choose sensible defaults" "${HOME}/.config/opencode/AGENTS.md" \
-  && ! grep -q "Work as one unified Agent" "${HOME}/.config/opencode/AGENTS.md"; then
-  echo "==> Updating stock Spark Remote agent instructions to the unified Agent workflow"
-  cp "${ROOT}/deploy/AGENTS.md.example" "${HOME}/.config/opencode/AGENTS.md"
+  cp "${ROOT}/deploy/AGENTS.md.example" "${AGENTS_FILE}"
+elif is_stock_spark_agents "${AGENTS_FILE}"; then
+  echo "==> Updating stock Spark Remote agent instructions"
+  cp "${ROOT}/deploy/AGENTS.md.example" "${AGENTS_FILE}"
 fi
 
 echo "==> Installing systemd user units"

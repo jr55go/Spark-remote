@@ -288,7 +288,10 @@ export async function startBridge(
   opencodeUrl: string,
   token = "",
   extra: Partial<BridgeConfig> = {},
-  appDeps: { autoRouteContext?: () => Promise<import("../router.js").AutoRouteContext> } = {},
+  appDeps: {
+    autoRouteContext?: () => Promise<import("../router.js").AutoRouteContext>;
+    modelSync?: import("../app.js").ModelSyncRuntime;
+  } = {},
 ) {
   const homeDir = extra.homeDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "spark-home-"));
   const config = loadConfig({
@@ -305,7 +308,18 @@ export async function startBridge(
     homeDir,
     opencodeConfigDir: extra.opencodeConfigDir ?? path.join(homeDir, ".config", "opencode"),
   });
-  const { app } = createApp({ config, client: new OpenCodeClient(config), ...appDeps });
+  const { app } = createApp({
+    config,
+    client: new OpenCodeClient(config),
+    ...appDeps,
+    modelSync: {
+      autoSync: false,
+      autoRestart: false,
+      restartOpencode: async () => false,
+      isOpencodeActive: async () => false,
+      ...appDeps.modelSync,
+    },
+  });
   const server = http.createServer(app);
   const url = await listen(server);
   return {

@@ -6,6 +6,7 @@ import type {
   HealthReport,
   ModelInfo,
   ModelRef,
+  ModelSyncResult,
   PermissionCard,
   SessionInfo,
   SettingsState,
@@ -65,6 +66,8 @@ function safeJson(text: string): unknown {
 export const api = {
   health: (settings: SettingsState) => request<HealthReport>(settings, "/api/health"),
   models: (settings: SettingsState) => request<{ models: ModelInfo[] }>(settings, "/api/models"),
+  syncModels: (settings: SettingsState) =>
+    request<ModelSyncResult>(settings, "/api/models/sync", { method: "POST", body: "{}" }),
   sessions: (settings: SettingsState) => request<{ sessions: SessionInfo[] }>(settings, "/api/sessions"),
   createSession: (
     settings: SettingsState,

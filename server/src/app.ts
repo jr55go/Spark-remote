@@ -21,7 +21,16 @@ import {
   type AutoModelChoice,
   type AutoRouteContext,
 } from "./router.js";
-import { addSkillCatalog, readSkillCatalogs, removeSkillCatalog } from "./opencode-config.js";
+import {
+  addSkillCatalog,
+  fetchOllamaTags,
+  readConfiguredOllamaModels,
+  readSkillCatalogs,
+  removeSkillCatalog,
+  syncOllamaModelsToOpencodeConfig,
+  type SyncOllamaModelsOptions,
+  type SyncOllamaModelsResult,
+} from "./opencode-config.js";
 import { discoverSkills } from "./skills.js";
 import {
   normalizeAgents,
@@ -35,11 +44,21 @@ import { annotateModelsWithToolSupport } from "./ollama-capabilities.js";
 import { OpenCodeClient, OpenCodeError, unwrapData } from "./opencode.js";
 import type { AgentMode } from "./types.js";
 
+export interface ModelSyncRuntime {
+  autoSync?: boolean;
+  autoSyncCooldownMs?: number;
+  autoRestart?: boolean;
+  restartOpencode?: () => Promise<boolean>;
+  isOpencodeActive?: () => Promise<boolean>;
+  sync?: (options: SyncOllamaModelsOptions) => Promise<SyncOllamaModelsResult>;
+}
+
 export interface AppDeps {
   config: BridgeConfig;
   client?: OpenCodeClient;
   hub?: EventHub;
   autoRouteContext?: () => Promise<AutoRouteContext>;
+  modelSync?: ModelSyncRuntime;
 }
 
 export function createApp(deps: AppDeps) {
@@ -47,6 +66,12 @@ export function createApp(deps: AppDeps) {
   const client = deps.client ?? new OpenCodeClient(config);
   const hub = deps.hub ?? new EventHub(client);
   const automationFallback = new AutomationFallbackStore();
+  const modelSync = deps.modelSync ?? {};
+  const runModelSync = modelSync.sync ?? syncOllamaModelsToOpencodeConfig;
+  const autoSyncEnabled = modelSync.autoSync !== false;
+  const autoSyncCooldownMs = modelSync.autoSyncCooldownMs ?? 30_000;
+  let autoSyncInFlight = false;
+  let lastAutoSyncAt = 0;
   const app = express();
 
   app.disable("x-powered-by");
@@ -63,7 +88,9 @@ export function createApp(deps: AppDeps) {
 
   api.get("/health", async (_req, res, next) => {
     try {
-      res.json(await buildHealth(config, client));
+      const health = await buildHealth(config, client);
+      maybeAutoSyncModels(health.ollama.models);
+      res.json(health);
     } catch (error) {
       next(error);
     }
@@ -76,7 +103,23 @@ export function createApp(deps: AppDeps) {
         query: directory ? { "location[directory]": directory } : undefined,
       });
       const models = await annotateModelsWithToolSupport(normalizeModels(unwrapData(payload)), config.ollamaUrl);
+      maybeAutoSyncModels();
       res.json({ models });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/models/sync", async (_req, res, next) => {
+    try {
+      const result = await runModelSync(syncOptions());
+      res.json({
+        changed: result.changed,
+        added: result.added,
+        removed: result.removed,
+        restarted: result.restarted,
+        models: result.models,
+      });
     } catch (error) {
       next(error);
     }
@@ -546,6 +589,38 @@ export function createApp(deps: AppDeps) {
       message: error instanceof Error ? error.message : "Unexpected bridge error",
     });
   });
+
+  function syncOptions(): SyncOllamaModelsOptions {
+    return {
+      ollamaUrl: config.ollamaUrl,
+      configPath: config.opencodeConfigPath,
+      configDir: config.opencodeConfigDir,
+      autoRestart: modelSync.autoRestart ?? config.autoRestartOpencode,
+      restartOpencode: modelSync.restartOpencode,
+      isOpencodeActive: modelSync.isOpencodeActive,
+    };
+  }
+
+  function maybeAutoSyncModels(knownTags?: string[]) {
+    if (!autoSyncEnabled || autoSyncInFlight) return;
+    if (Date.now() - lastAutoSyncAt < autoSyncCooldownMs) return;
+    autoSyncInFlight = true;
+    void (async () => {
+      try {
+        const configured = await readConfiguredOllamaModels(config.opencodeConfigPath);
+        if (!configured) return;
+        const tags = knownTags ?? (await fetchOllamaTags(config.ollamaUrl).catch(() => []));
+        const missing = tags.filter((name) => !configured.includes(name));
+        if (!missing.length) return;
+        lastAutoSyncAt = Date.now();
+        await runModelSync(syncOptions());
+      } catch {
+        // Background sync must never break health or model listing.
+      } finally {
+        autoSyncInFlight = false;
+      }
+    })();
+  }
 
   return { app, hub, client };
 }

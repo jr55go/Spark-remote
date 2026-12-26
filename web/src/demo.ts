@@ -7,6 +7,7 @@ import type {
   ChatMessage,
   HealthReport,
   ModelInfo,
+  ModelSyncResult,
   ModelRef,
   PermissionCard,
   RoutedModel,
@@ -170,6 +171,7 @@ export class DemoEngine {
   automations = DEMO_AUTOMATIONS.map((item) => ({ ...item, trigger: { ...item.trigger }, action: { ...item.action } }));
   private pending = new Map<string, (decision: "once" | "always" | "reject") => void>();
   private abort: AbortController | null = null;
+  private syncedOnce = false;
 
   resetLibrary() {
     this.skills = DEMO_SKILLS.map((skill) => ({ ...skill }));
@@ -179,6 +181,28 @@ export class DemoEngine {
       trigger: { ...item.trigger },
       action: { ...item.action },
     }));
+    this.models = DEMO_MODELS.map((model) => ({ ...model }));
+    this.syncedOnce = false;
+  }
+
+  syncModels(): ModelSyncResult {
+    if (this.syncedOnce) {
+      return { changed: false, added: [], removed: [], restarted: false, models: this.models.map((model) => model.id) };
+    }
+    this.syncedOnce = true;
+    const extras: ModelInfo[] = [
+      { id: "llama3.1:70b", modelID: "llama3.1:70b", providerID: "ollama", name: "Llama 3.1 70B", supportsTools: true },
+      { id: "mistral:latest", modelID: "mistral:latest", providerID: "ollama", name: "Mistral Latest", supportsTools: true },
+    ];
+    const added = extras.filter((model) => !this.models.some((item) => item.id === model.id)).map((model) => model.id);
+    this.models = [...this.models, ...extras.filter((model) => added.includes(model.id))];
+    return {
+      changed: added.length > 0,
+      added,
+      removed: [],
+      restarted: added.length > 0,
+      models: this.models.filter((model) => model.providerID === "ollama").map((model) => model.id),
+    };
   }
 
   listSkills() {

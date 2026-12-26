@@ -40,6 +40,14 @@ ollama pull qwen3-coder
 
 vLLM models discovered by OpenCode start with tools disabled unless you declare tool support in config. Prefer a coder model that can call tools.
 
+Spark Remote can keep `~/.config/opencode/opencode.json` aligned with the models currently installed in Ollama:
+
+```bash
+curl -s -X POST http://127.0.0.1:8787/api/models/sync
+```
+
+The Settings drawer also has a **Sync models** button. After `ollama pull`, this writes any new tags into OpenCode, marks tool support from Ollama, and restarts `opencode.service` when that user service is active.
+
 ## Start OpenCode and the bridge
 
 ```bash
@@ -131,7 +139,7 @@ The installed app uses the dark, one-handed layout: sessions, a unified Agent ch
 - **Agent**: the default unified workflow. Simple questions are answered directly. Research, inspect, build, and fix requests get a short plan, then tool use, verification, and a plain-English summary.
 - **Read-only**: optional toggle that maps to OpenCode plan mode when you want zero edits or shell writes.
 - **Approvals**: when OpenCode asks to run a shell command or edit a sensitive file, Approve, Always, or Deny.
-- **Models**: **Auto (Best for task)** is the default. Spark Remote classifies each message and picks a local tool-capable model that fits the task and the Spark's free unified memory. Models that cannot call tools are tagged `(no tools)` in the picker.
+- **Models**: **Auto (Best for task)** is the default. Spark Remote classifies each message and picks a local tool-capable model that fits the task and the Spark's free unified memory. Models that cannot call tools are tagged `(no tools)` in the picker. Use **Sync models** in Settings after pulling a new Ollama model.
 - **Demo Mode**: automatic when the bridge or OpenCode is unreachable. Force it from Settings.
 - **Skills**: lists global, project, and remote-catalog Agent Skills. Insert `@skill-id` into the chat box, and add or remove catalog URLs in `~/.config/opencode/opencode.json`.
 - **Automations**: create, pause, resume, and delete OpenCode cron, interval, and one-off jobs. The bridge uses `/api/experimental/automation` when available and falls back to a session `/automation` command.

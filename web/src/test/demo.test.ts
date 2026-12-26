@@ -61,6 +61,15 @@ describe("demo health", () => {
     expect(health.memory.usedPercent).toBeGreaterThan(0);
     expect(health.ollama.loaded?.some((model) => model.name.includes("llama3.1:70b"))).toBe(true);
   });
+
+  it("syncs demo models once and then reports they are up to date", () => {
+    const engine = new DemoEngine();
+    const first = engine.syncModels();
+    expect(first.changed).toBe(true);
+    expect(first.added).toEqual(["llama3.1:70b", "mistral:latest"]);
+    expect(engine.models.some((model) => model.id === "mistral:latest")).toBe(true);
+    expect(engine.syncModels()).toMatchObject({ changed: false, added: [] });
+  });
 });
 
 describe("demo library", () => {
