@@ -84,14 +84,14 @@ const DEMO_AUTOMATIONS: AutomationInfo[] = [
 ];
 
 const DEMO_MODELS: ModelInfo[] = [
-  { id: "qwen3-coder-next:latest", modelID: "qwen3-coder-next:latest", providerID: "ollama", name: "Qwen3 Coder Next" },
-  { id: "qwen2.5-coder:32b", modelID: "qwen2.5-coder:32b", providerID: "ollama", name: "Qwen2.5 Coder 32B" },
-  { id: "qwen3-coder", modelID: "qwen3-coder", providerID: "ollama", name: "Qwen3 Coder 32B" },
-  { id: "gemma4:31b", modelID: "gemma4:31b", providerID: "ollama", name: "Gemma 4 31B" },
-  { id: "qwen3:latest", modelID: "qwen3:latest", providerID: "ollama", name: "Qwen3 Latest" },
-  { id: "deepseek-r1:32b", modelID: "deepseek-r1:32b", providerID: "ollama", name: "DeepSeek R1 32B" },
-  { id: "llama3.2:latest", modelID: "llama3.2:latest", providerID: "ollama", name: "Llama 3.2" },
-  { id: "nemotron-70b", modelID: "nemotron-70b", providerID: "vllm", name: "Nemotron 70B" },
+  { id: "qwen3-coder-next:latest", modelID: "qwen3-coder-next:latest", providerID: "ollama", name: "Qwen3 Coder Next", supportsTools: true },
+  { id: "qwen2.5-coder:32b", modelID: "qwen2.5-coder:32b", providerID: "ollama", name: "Qwen2.5 Coder 32B", supportsTools: true },
+  { id: "qwen3-coder", modelID: "qwen3-coder", providerID: "ollama", name: "Qwen3 Coder 32B", supportsTools: true },
+  { id: "gemma4:31b", modelID: "gemma4:31b", providerID: "ollama", name: "Gemma 4 31B", supportsTools: true },
+  { id: "qwen3:latest", modelID: "qwen3:latest", providerID: "ollama", name: "Qwen3 Latest", supportsTools: true },
+  { id: "deepseek-r1:32b", modelID: "deepseek-r1:32b", providerID: "ollama", name: "DeepSeek R1 32B", supportsTools: false },
+  { id: "llama3.2:latest", modelID: "llama3.2:latest", providerID: "ollama", name: "Llama 3.2", supportsTools: true },
+  { id: "nemotron-70b", modelID: "nemotron-70b", providerID: "vllm", name: "Nemotron 70B", supportsTools: true },
 ];
 
 const GB = 1024 ** 3;

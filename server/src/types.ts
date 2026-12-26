@@ -14,6 +14,7 @@ export interface ModelInfo {
   providerID: string;
   name: string;
   enabled?: boolean;
+  supportsTools?: boolean;
 }
 
 export interface AgentInfo {

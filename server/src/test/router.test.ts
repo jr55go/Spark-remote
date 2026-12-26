@@ -10,7 +10,7 @@ const MODELS = [
   { providerID: "ollama", id: "qwen3-coder:32b", name: "Qwen3 Coder 32B" },
   { providerID: "ollama", id: "gemma4:31b", name: "Gemma 4 31B" },
   { providerID: "ollama", id: "qwen3:latest", name: "Qwen3 Latest" },
-  { providerID: "ollama", id: "deepseek-r1:32b", name: "DeepSeek R1 32B" },
+  { providerID: "ollama", id: "deepseek-r1:32b", name: "DeepSeek R1 32B", supportsTools: false },
   { providerID: "ollama", id: "llama3.2:latest", name: "Llama 3.2" },
   { providerID: "ollama", id: "llama3.2:1b", name: "Llama 3.2 1B" },
   { providerID: "vllm", id: "nemotron-3.5-super", name: "Nemotron 3.5 Super" },
@@ -88,7 +88,7 @@ describe("chooseAutoModel", () => {
     expect(choice.model.id).toBe("qwen3-coder-next:latest");
   });
 
-  it("prefers deepseek-r1 for reasoning and nemotron only for heavy requests with lots of RAM", () => {
+  it("skips non-tool reasoning models and uses nemotron only for heavy requests with lots of RAM", () => {
     const ordinary = chooseAutoModel({
       text: "Analyze the architecture tradeoffs",
       mode: "plan",
@@ -96,7 +96,17 @@ describe("chooseAutoModel", () => {
       availableBytes: 100 * GB,
     });
     expect(ordinary.category).toBe("reasoning");
-    expect(ordinary.model.id).toBe("deepseek-r1:32b");
+    expect(ordinary.model.id).toBe("gemma4:31b");
+
+    const toolCapableReasoner = chooseAutoModel({
+      text: "Analyze the architecture tradeoffs",
+      mode: "plan",
+      models: MODELS.map((model) =>
+        model.id === "deepseek-r1:32b" ? { ...model, supportsTools: true } : model,
+      ),
+      availableBytes: 100 * GB,
+    });
+    expect(toolCapableReasoner.model.id).toBe("deepseek-r1:32b");
 
     const heavyTight = chooseAutoModel({
       text: "Give me the deepest possible reasoning on this proof",
@@ -104,7 +114,7 @@ describe("chooseAutoModel", () => {
       models: MODELS,
       availableBytes: 90 * GB,
     });
-    expect(heavyTight.model.id).toBe("deepseek-r1:32b");
+    expect(heavyTight.model.id).toBe("gemma4:31b");
 
     const heavyFree = chooseAutoModel({
       text: "Give me the deepest possible reasoning on this proof",
@@ -113,6 +123,19 @@ describe("chooseAutoModel", () => {
       availableBytes: 110 * GB,
     });
     expect(heavyFree.model.id).toBe("nemotron-3.5-super");
+  });
+
+  it("never auto-routes to a model that cannot call tools", () => {
+    const choice = chooseAutoModel({
+      text: "Fix the TypeScript login bug",
+      mode: "build",
+      models: [
+        { providerID: "ollama", id: "deepseek-r1:32b", name: "DeepSeek R1 32B", supportsTools: false },
+        { providerID: "ollama", id: "qwen3-coder-next:latest", name: "Qwen3 Coder Next", supportsTools: true },
+      ],
+      availableBytes: 100 * GB,
+    });
+    expect(choice.model.id).toBe("qwen3-coder-next:latest");
   });
 
   it("picks a fast small model for quick messages", () => {
@@ -157,7 +180,7 @@ describe("chooseAutoModel", () => {
       availableBytes: 40 * GB,
     });
     expect(choice.model.id).not.toMatch(/nemotron/);
-    expect(choice.model.id).toBe("deepseek-r1:32b");
+    expect(choice.model.id).toBe("gemma4:31b");
   });
 });
 

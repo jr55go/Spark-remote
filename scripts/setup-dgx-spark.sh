@@ -100,13 +100,107 @@ else
   fi
 fi
 
-if [[ ! -f "${HOME}/.config/opencode/opencode.json" && ! -f "${HOME}/.config/opencode/opencode.jsonc" ]]; then
-  echo "==> Installing example OpenCode config for local Ollama/vLLM"
-  cp "${ROOT}/deploy/opencode.json.example" "${HOME}/.config/opencode/opencode.json"
+write_opencode_config() {
+  local dest="$1"
+  local tags_json=""
+  if need_cmd curl; then
+    tags_json="$(curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags || true)"
+  fi
+  OPENCODE_TAGS_JSON="${tags_json}" python3 - "${dest}" "${ROOT}/deploy/opencode.json.example" <<'PY'
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+dest, example_path = sys.argv[1], sys.argv[2]
+with open(example_path, encoding="utf-8") as handle:
+    config = json.load(handle)
+
+def model_supports_tools(name: str) -> bool:
+    payload = json.dumps({"name": name, "model": name}).encode("utf-8")
+    request = urllib.request.Request(
+        "http://127.0.0.1:11434/api/show",
+        data=payload,
+        headers={"content-type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=3) as response:
+            body = json.loads(response.read().decode("utf-8") or "{}")
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError):
+        lowered = name.lower()
+        return "deepseek-r1" not in lowered
+    capabilities = body.get("capabilities") or []
+    if isinstance(capabilities, list) and capabilities:
+        return "tools" in [str(item).lower() for item in capabilities]
+    return "deepseek-r1" not in name.lower()
+
+models = []
+raw = os.environ.get("OPENCODE_TAGS_JSON", "").strip()
+if raw:
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        payload = {}
+    for item in payload.get("models") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("model") or "").strip()
+        if name and name not in models:
+            models.append(name)
+
+ollama = config.setdefault("provider", {}).setdefault("ollama", {})
+ollama["npm"] = "@ai-sdk/openai-compatible"
+ollama["name"] = ollama.get("name") or "Ollama"
+ollama["options"] = {"baseURL": "http://127.0.0.1:11434/v1"}
+if models:
+    ollama["models"] = {
+        name: {"name": name, "tools": model_supports_tools(name)}
+        for name in models
+    }
+    preferred = next((name for name in models if model_supports_tools(name)), models[0])
+    config["model"] = f"ollama/{preferred}"
+else:
+    ollama.setdefault("models", config.get("provider", {}).get("ollama", {}).get("models") or {
+        "qwen3-coder-next:latest": {"name": "qwen3-coder-next:latest", "tools": True}
+    })
+    config.setdefault("model", "ollama/qwen3-coder-next:latest")
+
+config.setdefault("skills", [])
+
+with open(dest, "w", encoding="utf-8") as handle:
+    json.dump(config, handle, indent=2)
+    handle.write("\n")
+print(f"Wrote {dest} with {len(ollama.get('models') or {})} Ollama model(s).")
+PY
+}
+
+OPENCODE_JSON="${HOME}/.config/opencode/opencode.json"
+OPENCODE_JSONC="${HOME}/.config/opencode/opencode.jsonc"
+if [[ ! -f "${OPENCODE_JSON}" && ! -f "${OPENCODE_JSONC}" ]]; then
+  echo "==> Writing OpenCode config from installed Ollama models"
+  if need_cmd python3; then
+    write_opencode_config "${OPENCODE_JSON}"
+  else
+    echo "python3 is missing; installing the example OpenCode config."
+    cp "${ROOT}/deploy/opencode.json.example" "${OPENCODE_JSON}"
+  fi
+elif [[ -f "${OPENCODE_JSON}" ]] && grep -q '"providers"' "${OPENCODE_JSON}" && ! grep -q '"npm"' "${OPENCODE_JSON}"; then
+  echo "==> Replacing inert OpenCode providers/settings config with the working provider schema"
+  if need_cmd python3; then
+    write_opencode_config "${OPENCODE_JSON}"
+  else
+    cp "${ROOT}/deploy/opencode.json.example" "${OPENCODE_JSON}"
+  fi
 fi
 
 if [[ ! -f "${HOME}/.config/opencode/AGENTS.md" ]]; then
   echo "==> Installing plain-English OpenCode agent instructions"
+  cp "${ROOT}/deploy/AGENTS.md.example" "${HOME}/.config/opencode/AGENTS.md"
+elif grep -q "When asked to build or fix something, choose sensible defaults" "${HOME}/.config/opencode/AGENTS.md" \
+  && ! grep -q "Work as one unified Agent" "${HOME}/.config/opencode/AGENTS.md"; then
+  echo "==> Updating stock Spark Remote agent instructions to the unified Agent workflow"
   cp "${ROOT}/deploy/AGENTS.md.example" "${HOME}/.config/opencode/AGENTS.md"
 fi
 

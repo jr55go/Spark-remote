@@ -1,5 +1,6 @@
 import type { BridgeConfig } from "./config.js";
 import { parseOllamaPs, readMemoryStats } from "./health.js";
+import { annotateModelsWithToolSupport, modelSupportsTools } from "./ollama-capabilities.js";
 import type { AgentMode, LoadedOllamaModel, ModelInfo } from "./types.js";
 
 export const AUTO_PROVIDER_ID = "auto";
@@ -18,6 +19,7 @@ export interface RouterModel {
   name: string;
   modelID?: string;
   sizeBytes?: number;
+  supportsTools?: boolean;
 }
 
 export interface OllamaTagInfo {
@@ -98,9 +100,11 @@ export function classifyTask(text: string, mode: AgentMode): TaskCategory {
 }
 
 export function chooseAutoModel(input: ChooseAutoModelInput): AutoModelChoice {
-  const models = enrichModels(input.models, input.tags ?? [], input.loaded ?? []);
+  const enriched = enrichModels(input.models, input.tags ?? [], input.loaded ?? []);
+  const toolCapable = enriched.filter((model) => modelSupportsTools(model));
+  const models = toolCapable.length ? toolCapable : enriched.filter((model) => model.supportsTools !== false);
   if (!models.length) {
-    throw new Error("No models are available to route this message.");
+    throw new Error("No tool-capable models are available to route this message.");
   }
 
   const category = classifyTask(input.text, input.mode);
@@ -131,13 +135,18 @@ export async function loadAutoRouteContext(
   config: BridgeConfig,
   models: ModelInfo[],
 ): Promise<AutoRouteContext> {
-  const [memory, ollama] = await Promise.all([readMemoryStats(), readOllamaSnapshot(config.ollamaUrl)]);
+  const [memory, ollama, annotated] = await Promise.all([
+    readMemoryStats(),
+    readOllamaSnapshot(config.ollamaUrl),
+    annotateModelsWithToolSupport(models, config.ollamaUrl),
+  ]);
   return {
-    models: models.map((model) => ({
+    models: annotated.map((model) => ({
       providerID: model.providerID,
       id: model.id,
       name: model.name,
       modelID: model.modelID,
+      supportsTools: model.supportsTools,
     })),
     availableBytes: memory.availableBytes,
     loaded: ollama.loaded,

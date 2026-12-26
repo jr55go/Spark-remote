@@ -27,7 +27,7 @@ export function chooseDemoAutoModel(
   models: ModelInfo[],
   health: HealthReport,
 ): RoutedModel {
-  const available = models.filter((model) => !isAutoModel(model));
+  const available = models.filter((model) => !isAutoModel(model) && model.supportsTools !== false && !isDemoNonToolModel(model));
   const category = classifyDemoTask(text, mode);
   const loaded = health.ollama.loaded ?? [];
   const ranked = rankDemoModels(category, available, text);
@@ -144,6 +144,11 @@ function demoSize(model: ModelInfo): number {
   if (hay.includes("coder") || hay.includes("gemma4") || hay.includes("deepseek")) return 24 * GB;
   if ((hay.includes("qwen3") && !hay.includes("coder")) || hay.includes("llama3.2") || hay.includes("mistral")) return 5 * GB;
   return 8 * GB;
+}
+
+function isDemoNonToolModel(model: ModelInfo): boolean {
+  if (model.supportsTools === true) return false;
+  return /deepseek-r1/.test(`${model.id} ${model.name}`.toLowerCase());
 }
 
 function unique(models: ModelInfo[]): ModelInfo[] {

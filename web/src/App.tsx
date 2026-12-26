@@ -711,7 +711,7 @@ export default function App() {
           {error ? <div className="banner warn">{error}</div> : null}
           <div className="messages">
             {messages.length === 0 && !thinkingSince ? (
-              <div className="empty">Ask the agent to inspect a folder, plan a change, or build it.</div>
+              <div className="empty">Ask a question, or tell the agent what to inspect, build, or fix.</div>
             ) : (
               messages.map((message) => <MessageBubble key={message.id} message={message} />)
             )}
@@ -722,12 +722,15 @@ export default function App() {
           </div>
           <form className="composer" onSubmit={send}>
             <div className="composer-row">
-              <div className="mode-toggle" role="group" aria-label="Agent mode">
-                <button type="button" className={agentMode === "plan" ? "active" : ""} onClick={() => void changeMode("plan")}>
-                  Plan
-                </button>
-                <button type="button" className={agentMode === "build" ? "active" : ""} onClick={() => void changeMode("build")}>
-                  Build
+              <div className="agent-mode" role="group" aria-label="Agent mode">
+                <span className={`chip ${agentMode === "build" ? "active" : ""}`}>Agent</span>
+                <button
+                  type="button"
+                  className={`chip subtle ${agentMode === "plan" ? "active" : ""}`}
+                  aria-pressed={agentMode === "plan"}
+                  onClick={() => void changeMode(agentMode === "plan" ? "build" : "plan")}
+                >
+                  Read-only
                 </button>
               </div>
               <select
@@ -738,7 +741,9 @@ export default function App() {
               >
                 {models.map((model) => (
                   <option key={`${model.providerID}/${model.id}`} value={`${model.providerID}/${model.id}`}>
-                    {isAutoModel(model) ? "Auto (Best for task)" : `${model.providerID}/${model.name}`}
+                    {isAutoModel(model)
+                      ? "Auto (Best for task)"
+                      : `${model.providerID}/${model.name}${model.supportsTools === false ? " (no tools)" : ""}`}
                   </option>
                 ))}
               </select>

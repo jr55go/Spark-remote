@@ -48,6 +48,8 @@ describe("demo auto routing", () => {
     expect(coding.category).toBe("coding");
     expect(coding.id).not.toBe("qwen3-coder-next:latest");
     expect(coding.id).toMatch(/coder/);
+    const reasoning = chooseDemoAutoModel("Analyze the architecture tradeoffs", "plan", engine.models, engine.health());
+    expect(reasoning.id).not.toMatch(/deepseek-r1/);
   });
 });
 

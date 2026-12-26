@@ -4,7 +4,7 @@ Self-hosted, mobile-first PWA for chatting with local LLMs through **OpenCode** 
 
 The repo has two runtime pieces:
 
-1. **PWA** (`web/`) — installable chat UI with sessions, voice input, streaming tool calls, Plan/Build mode, approval cards, plus Skills and Automations tabs.
+1. **PWA** (`web/`) — installable chat UI with sessions, voice input, streaming tool calls, a unified Agent workflow, approval cards, plus Skills and Automations tabs.
 2. **Bridge** (`server/`) — Node.js server that serves the PWA and proxies to `opencode serve` on loopback.
 
 When OpenCode is not running, the UI falls back to **Demo Mode** so you can try streaming, tool calls, approvals, sample skills, and sample automations immediately.
@@ -123,14 +123,15 @@ Open the Tailscale HTTPS URL → Share → **Add to Home Screen**.
 **Android (Chrome)**  
 Open the URL → menu → **Install app** or **Add to Home screen**.
 
-The installed app uses the dark, one-handed layout: sessions, Plan/Build, tap-to-talk, streaming markdown, collapsible tool cards, and Approve/Deny.
+The installed app uses the dark, one-handed layout: sessions, a unified Agent chat, tap-to-talk, streaming markdown, collapsible tool cards, and Approve/Deny.
 
 ## Using the UI
 
 - **Sessions**: create a session against a folder on the Spark, then switch between concurrent projects.
-- **Plan**: read-only planning agent. **Build**: apply edits and commands.
+- **Agent**: the default unified workflow. Simple questions are answered directly. Research, inspect, build, and fix requests get a short plan, then tool use, verification, and a plain-English summary.
+- **Read-only**: optional toggle that maps to OpenCode plan mode when you want zero edits or shell writes.
 - **Approvals**: when OpenCode asks to run a shell command or edit a sensitive file, Approve, Always, or Deny.
-- **Models**: **Auto (Best for task)** is the default. Spark Remote classifies each message and picks a local model that fits the task and the Spark's free unified memory. You can still override with any model OpenCode advertises.
+- **Models**: **Auto (Best for task)** is the default. Spark Remote classifies each message and picks a local tool-capable model that fits the task and the Spark's free unified memory. Models that cannot call tools are tagged `(no tools)` in the picker.
 - **Demo Mode**: automatic when the bridge or OpenCode is unreachable. Force it from Settings.
 - **Skills**: lists global, project, and remote-catalog Agent Skills. Insert `@skill-id` into the chat box, and add or remove catalog URLs in `~/.config/opencode/opencode.json`.
 - **Automations**: create, pause, resume, and delete OpenCode cron, interval, and one-off jobs. The bridge uses `/api/experimental/automation` when available and falls back to a session `/automation` command.

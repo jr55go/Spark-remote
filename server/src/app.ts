@@ -31,6 +31,7 @@ import {
   normalizeProjects,
   normalizeSession,
 } from "./normalize.js";
+import { annotateModelsWithToolSupport } from "./ollama-capabilities.js";
 import { OpenCodeClient, OpenCodeError, unwrapData } from "./opencode.js";
 import type { AgentMode } from "./types.js";
 
@@ -74,7 +75,8 @@ export function createApp(deps: AppDeps) {
       const payload = await client.request<unknown>("GET", "/api/model", {
         query: directory ? { "location[directory]": directory } : undefined,
       });
-      res.json({ models: normalizeModels(unwrapData(payload)) });
+      const models = await annotateModelsWithToolSupport(normalizeModels(unwrapData(payload)), config.ollamaUrl);
+      res.json({ models });
     } catch (error) {
       next(error);
     }

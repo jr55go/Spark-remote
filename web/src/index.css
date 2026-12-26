@@ -308,8 +308,31 @@ button {
   padding: 12px;
 }
 
-.mode-toggle {
+.mode-toggle,
+.agent-mode {
   display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-mode .chip {
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.agent-mode .chip.subtle {
+  background: transparent;
+  color: var(--muted);
+}
+
+.agent-mode .chip.subtle.active {
+  background: var(--mint-dim);
+  color: var(--mint);
+  border-color: var(--mint);
+}
+
+.mode-toggle {
   background: var(--bg-soft);
   border: 1px solid var(--line);
   border-radius: 12px;

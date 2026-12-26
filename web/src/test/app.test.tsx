@@ -27,6 +27,11 @@ describe("Spark Remote UI", () => {
     const picker = screen.getByLabelText("Model") as HTMLSelectElement;
     expect(picker.value).toBe("auto/auto");
     expect(picker.options[0]?.textContent).toBe("Auto (Best for task)");
+    expect(screen.getByText("Agent")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Read-only" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Plan" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Build" })).not.toBeInTheDocument();
+    expect([...picker.options].some((option) => option.textContent?.includes("(no tools)"))).toBe(true);
     await user.type(screen.getByPlaceholderText("Message the agent"), "hi");
     await user.click(screen.getByRole("button", { name: "Send" }));
     expect(await screen.findByText(/Auto → qwen3:latest · quick/)).toBeInTheDocument();

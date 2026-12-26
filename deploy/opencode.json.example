@@ -1,18 +1,46 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "ollama/qwen3-coder",
-  "providers": {
+  "model": "ollama/qwen3-coder-next:latest",
+  "provider": {
     "ollama": {
-      "settings": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Ollama",
+      "options": {
         "baseURL": "http://127.0.0.1:11434/v1"
+      },
+      "models": {
+        "qwen3-coder-next:latest": {
+          "name": "qwen3-coder-next:latest",
+          "tools": true
+        },
+        "qwen2.5-coder:32b": {
+          "name": "qwen2.5-coder:32b",
+          "tools": true
+        },
+        "qwen3:latest": {
+          "name": "qwen3:latest",
+          "tools": true
+        },
+        "gemma4:31b": {
+          "name": "gemma4:31b",
+          "tools": true
+        },
+        "deepseek-r1:32b": {
+          "name": "deepseek-r1:32b",
+          "tools": false
+        }
       }
     },
     "vllm": {
-      "settings": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "vLLM",
+      "options": {
         "baseURL": "http://127.0.0.1:8000/v1"
-      }
+      },
+      "models": {}
     }
   },
+  "skills": [],
   "permissions": [
     { "action": "shell", "resource": "*", "effect": "ask" },
     { "action": "edit", "resource": "*", "effect": "ask" }
