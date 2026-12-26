@@ -296,6 +296,8 @@ export async function startBridge(
     autoRouteContext?: () => Promise<import("../router.js").AutoRouteContext>;
     mediaProbe?: import("../media-capabilities.js").MediaProbe;
     modelSync?: import("../app.js").ModelSyncRuntime;
+    autoInstallSkills?: boolean;
+    starterSkillsDir?: string;
   } = {},
 ) {
   const homeDir = extra.homeDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "spark-home-"));
@@ -324,6 +326,8 @@ export async function startBridge(
       isOpencodeActive: async () => false,
       ...appDeps.modelSync,
     },
+    autoInstallSkills: appDeps.autoInstallSkills ?? false,
+    starterSkillsDir: appDeps.starterSkillsDir,
   });
   const server = http.createServer(app);
   const url = await listen(server);

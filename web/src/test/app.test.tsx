@@ -91,6 +91,18 @@ describe("Spark Remote UI", () => {
     expect(screen.getByPlaceholderText("Message the agent")).toHaveValue("@dgx-health");
   });
 
+  it("installs the starter skill pack from the Skills tab", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText(/Demo Mode is interactive/);
+    await user.click(screen.getByRole("button", { name: "Skills" }));
+    await user.click(await screen.findByRole("button", { name: "Install / refresh starter skills" }));
+    expect(await screen.findByText("Starter skills installed.")).toBeInTheDocument();
+    expect(screen.getByText("web-search")).toBeInTheDocument();
+    expect(screen.getByText("skill-builder")).toBeInTheDocument();
+    expect(screen.getByText("dgx-system-ops")).toBeInTheDocument();
+  });
+
   it("creates, pauses, and deletes a demo automation", async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -307,6 +319,46 @@ describe("Spark Remote UI", () => {
     });
     expect(screen.queryByText(/Still waiting for the first token/)).not.toBeInTheDocument();
     expect(screen.getAllByText("Completed").length).toBeGreaterThan(0);
+  });
+
+  it("reconnects the live event stream and clears the disconnect banner", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    stubLiveBridge({ messages: [] });
+    render(<App />);
+    expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
+    const first = FakeEventSource.instances.at(-1);
+    expect(first).toBeTruthy();
+
+    await act(async () => {
+      first?.fail();
+    });
+    expect(await screen.findByText(/Live event stream disconnected/)).toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    const second = FakeEventSource.instances.at(-1);
+    expect(second).toBeTruthy();
+    expect(second).not.toBe(first);
+
+    await act(async () => {
+      second?.onopen?.();
+    });
+    expect(screen.queryByText(/Live event stream disconnected/)).not.toBeInTheDocument();
+
+    await act(async () => {
+      second?.fail();
+    });
+    expect(await screen.findByText(/Live event stream disconnected/)).toBeInTheDocument();
+    await act(async () => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    const third = FakeEventSource.instances.at(-1);
+    await act(async () => {
+      third?.emit({ type: "session.status", sessionID: "ses_live", status: "idle" });
+    });
+    expect(screen.queryByText(/Live event stream disconnected/)).not.toBeInTheDocument();
   });
 
   it("renders an inline preview for a local generated image path", async () => {

@@ -9,6 +9,7 @@ export function SkillsView({
   onInsert,
   onAddCatalog,
   onRemoveCatalog,
+  onInstallPack,
 }: {
   skills: SkillInfo[];
   catalogs: string[];
@@ -17,9 +18,12 @@ export function SkillsView({
   onInsert: (skill: SkillInfo) => void;
   onAddCatalog: (url: string) => Promise<void>;
   onRemoveCatalog: (url: string) => Promise<void>;
+  onInstallPack: (overwrite?: boolean) => Promise<void>;
 }) {
   const [url, setUrl] = useState("https://opencodeskills.dev/catalog/");
   const [busy, setBusy] = useState(false);
+  const [packBusy, setPackBusy] = useState(false);
+  const [packNote, setPackNote] = useState("");
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -33,6 +37,19 @@ export function SkillsView({
     }
   }
 
+  async function installPack(overwrite: boolean) {
+    setPackBusy(true);
+    setPackNote("");
+    try {
+      await onInstallPack(overwrite);
+      setPackNote(overwrite ? "Starter skills refreshed." : "Starter skills installed.");
+    } catch (err) {
+      setPackNote(err instanceof Error ? err.message : "Could not install starter skills.");
+    } finally {
+      setPackBusy(false);
+    }
+  }
+
   return (
     <section className="panel">
       <div className="panel-head">
@@ -42,6 +59,21 @@ export function SkillsView({
         </div>
       </div>
       {error ? <div className="banner warn">{error}</div> : null}
+      <div className="catalog-form">
+        <div className="muted">
+          Spark Remote ships a starter pack: web search, browser automation, media generation, model manager, skill
+          builder, safe self-improve, and DGX diagnostics.
+        </div>
+        <div className="chip-row">
+          <button className="primary" type="button" disabled={packBusy} onClick={() => void installPack(false)}>
+            Install / refresh starter skills
+          </button>
+          <button className="ghost" type="button" disabled={packBusy} onClick={() => void installPack(true)}>
+            Overwrite starter skills
+          </button>
+        </div>
+        {packNote ? <div className="muted">{packNote}</div> : null}
+      </div>
       <form className="catalog-form" onSubmit={(event) => void submit(event)}>
         <label className="field">
           Remote catalog URL

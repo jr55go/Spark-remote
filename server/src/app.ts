@@ -43,6 +43,11 @@ import {
 } from "./opencode-config.js";
 import { discoverSkills } from "./skills.js";
 import {
+  installStarterSkillPack,
+  resolveSkillsTargetDir,
+  resolveStarterSkillsSourceDir,
+} from "./skills-bootstrap.js";
+import {
   normalizeAgents,
   normalizeMessages,
   normalizeModels,
@@ -70,6 +75,8 @@ export interface AppDeps {
   autoRouteContext?: () => Promise<AutoRouteContext>;
   mediaProbe?: MediaProbe | (() => Promise<MediaProbe> | MediaProbe);
   modelSync?: ModelSyncRuntime;
+  autoInstallSkills?: boolean;
+  starterSkillsDir?: string;
 }
 
 export function createApp(deps: AppDeps) {
@@ -84,6 +91,32 @@ export function createApp(deps: AppDeps) {
   let autoSyncInFlight = false;
   let lastAutoSyncAt = 0;
   const app = express();
+  const starterSkillsDir = resolveStarterSkillsSourceDir(deps.starterSkillsDir);
+  const skillsTargetDir = resolveSkillsTargetDir({
+    homeDir: config.homeDir,
+    opencodeConfigDir: config.opencodeConfigDir,
+  });
+
+  if (deps.autoInstallSkills !== false) {
+    setImmediate(() => {
+      try {
+        const result = installStarterSkillPack({
+          sourceDir: starterSkillsDir,
+          targetDir: skillsTargetDir,
+          overwrite: false,
+        });
+        if (result.missingSource) {
+          console.warn(`Starter skill pack not found at ${result.sourceDir}`);
+        } else if (result.installed.length) {
+          console.log(`Installed starter skills: ${result.installed.join(", ")}`);
+        }
+      } catch (error) {
+        console.warn(
+          `Could not install starter skills: ${error instanceof Error ? error.message : "unknown error"}`,
+        );
+      }
+    });
+  }
 
   app.disable("x-powered-by");
   app.use(
@@ -457,6 +490,27 @@ export function createApp(deps: AppDeps) {
     try {
       const directory = queryString(req.query.directory);
       res.json(await discoverSkills(config, client, directory));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/skills/install-pack", async (req, res, next) => {
+    try {
+      const overwrite = Boolean(req.body?.overwrite);
+      const result = installStarterSkillPack({
+        sourceDir: starterSkillsDir,
+        targetDir: skillsTargetDir,
+        overwrite,
+      });
+      if (result.missingSource) {
+        res.status(500).json({
+          error: "missing_pack",
+          message: `Starter skill pack was not found at ${result.sourceDir}`,
+        });
+        return;
+      }
+      res.json(result);
     } catch (error) {
       next(error);
     }

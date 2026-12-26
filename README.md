@@ -94,7 +94,7 @@ chmod +x scripts/setup-dgx-spark.sh
 ./scripts/setup-dgx-spark.sh
 ```
 
-The script is idempotent. It installs Node and OpenCode if needed, builds the app, writes `~/.config/spark-remote/env`, and enables systemd user services:
+The script is idempotent. It installs Node and OpenCode if needed, builds the app, copies the starter OpenCode skills into `~/.config/opencode/skills/`, writes `~/.config/spark-remote/env`, and enables systemd user services:
 
 - `opencode.service`
 - `spark-remote.service`
@@ -141,7 +141,7 @@ The installed app uses the dark, one-handed layout: sessions, a unified Agent ch
 - **Approvals**: when OpenCode asks to run a shell command or edit a sensitive file, Approve, Always, or Deny.
 - **Models**: **Auto (Best for task)** is the default. Spark Remote classifies each message and picks a local tool-capable model that fits the task and the Spark's free unified memory. Models that cannot call tools are tagged `(no tools)` in the picker. Use **Sync models** in Settings after pulling a new Ollama model.
 - **Demo Mode**: automatic when the bridge or OpenCode is unreachable. Force it from Settings.
-- **Skills**: lists global, project, and remote-catalog Agent Skills. Insert `@skill-id` into the chat box, and add or remove catalog URLs in `~/.config/opencode/opencode.json`.
+- **Skills**: lists global, project, and remote-catalog Agent Skills. Insert `@skill-id` into the chat box, and add or remove catalog URLs in `~/.config/opencode/opencode.json`. On bridge startup, Spark Remote installs a starter pack into `~/.config/opencode/skills/` without overwriting skills you already customized. Use **Install / refresh starter skills** in the Skills tab to add missing skills or refresh the pack.
 - **Automations**: create, pause, resume, and delete OpenCode cron, interval, and one-off jobs. The bridge uses `/api/experimental/automation` when available and falls back to a session `/automation` command.
 - **Notifications**: optional browser notifications when a session completes or waits for approval.
 
