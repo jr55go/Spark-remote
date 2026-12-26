@@ -65,6 +65,7 @@ describe("starter skill pack", () => {
     }
     expect(fs.existsSync(path.join(packDir, "web-search", "search.py"))).toBe(true);
     expect(fs.existsSync(path.join(packDir, "dgx-system-ops", "diagnose.sh"))).toBe(true);
+    expect(fs.existsSync(path.join(repoRoot, "scripts", "setup-searxng.sh"))).toBe(true);
   });
 
   it("keeps helper scripts executable and syntactically valid", () => {
@@ -80,12 +81,16 @@ describe("starter skill pack", () => {
         expect(checked.status, checked.stderr).toBe(0);
       }
     }
+    const searxngSetup = path.join(repoRoot, "scripts", "setup-searxng.sh");
+    expect(fs.statSync(searxngSetup).mode & 0o111, `${searxngSetup} should be executable`).toBeTruthy();
+    const checked = spawnSync("bash", ["-n", searxngSetup], { encoding: "utf8" });
+    expect(checked.status, checked.stderr).toBe(0);
   });
 
   it("documents search.py flags and Spark Remote endpoints that the bridge actually serves", () => {
     const help = spawnSync("python3", [path.join(packDir, "web-search", "search.py"), "--help"], { encoding: "utf8" });
     expect(help.status).toBe(0);
-    for (const flag of ["--fetch", "--json", "--limit", "--parse-html", "--parse-rss", "--hf", "--github", "--ollama"]) {
+    for (const flag of ["--fetch", "--json", "--limit", "--hf", "--github", "--ollama", "--hn", "--wiki", "--searxng"]) {
       expect(help.stdout).toContain(flag);
     }
 
@@ -93,11 +98,20 @@ describe("starter skill pack", () => {
     expect(documented).toContain("python3 ~/.config/opencode/skills/web-search/search.py --hf");
     expect(documented).toContain("python3 ~/.config/opencode/skills/web-search/search.py --github");
     expect(documented).toContain("python3 ~/.config/opencode/skills/web-search/search.py --ollama");
+    expect(documented).toContain("python3 ~/.config/opencode/skills/web-search/search.py --hn");
+    expect(documented).toContain("python3 ~/.config/opencode/skills/web-search/search.py --wiki");
+    expect(documented).toContain("scripts/setup-searxng.sh");
     expect(documented).toContain("POST http://127.0.0.1:8787/api/models/sync");
     expect(documented).toContain("http://127.0.0.1:8787/api/health");
     expect(documented).toContain("http://127.0.0.1:8787/api/models");
     expect(documented).toContain("/api/media");
     expect(documented).toContain("/tmp/opencode");
+    const searchSource = fs.readFileSync(path.join(packDir, "web-search", "search.py"), "utf8");
+    expect(searchSource).toContain("SEARXNG_URL");
+    expect(searchSource).toContain("hn.algolia.com");
+    expect(searchSource).toContain("en.wikipedia.org");
+    expect(searchSource).not.toContain("bing.com");
+    expect(searchSource).not.toContain("duckduckgo.com");
 
     const appSource = fs.readFileSync(path.join(repoRoot, "server", "src", "app.ts"), "utf8");
     expect(appSource).toContain('api.get("/health"');
@@ -109,12 +123,14 @@ describe("starter skill pack", () => {
     }
   });
 
-  it("parses RSS, HTML, Hugging Face, and GitHub fixtures into real results", () => {
+  it("parses SearXNG, Hacker News, Wikipedia, Hugging Face, and GitHub fixtures into real results", () => {
     const script = path.join(packDir, "web-search", "search.py");
     const cases: Array<{ args: string[]; min: number; url: string }> = [
-      { args: ["--parse-rss", path.join(fixturesDir, "bing-results.rss")], min: 3, url: "https://www.nvidia.com/en-us/products/workstations/dgx-spark/" },
-      { args: ["--parse-html", path.join(fixturesDir, "ddg-results.html")], min: 3, url: "https://example.com/spark" },
+      { args: ["--parse-searxng", path.join(fixturesDir, "searxng-results.json")], min: 3, url: "https://www.nvidia.com/en-us/products/workstations/dgx-spark/" },
+      { args: ["--parse-hn", path.join(fixturesDir, "hn-algolia.json")], min: 2, url: "https://www.genmo.ai/" },
+      { args: ["--parse-wiki", path.join(fixturesDir, "wikipedia-search.json")], min: 2, url: "https://en.wikipedia.org/wiki/Nvidia_DGX" },
       { args: ["--parse-hf", path.join(fixturesDir, "hf-models.json")], min: 2, url: "https://huggingface.co/black-forest-labs/FLUX.1-schnell" },
+      { args: ["--parse-hf", path.join(fixturesDir, "hf-video-models.json")], min: 2, url: "https://huggingface.co/QuantStack/Wan2.2-TI2V-5B-GGUF" },
       { args: ["--parse-github", path.join(fixturesDir, "github-repos.json")], min: 2, url: "https://github.com/ollama/ollama" },
     ];
     for (const fixture of cases) {

@@ -17,13 +17,15 @@ const closers: Array<() => Promise<void>> = [];
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const packDir = path.join(repoRoot, "deploy", "skills");
 const fixturesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
-const fixtureHtml = path.join(fixturesDir, "ddg-results.html");
-const fixtureRss = path.join(fixturesDir, "bing-results.rss");
-const fixtureChallenge = path.join(fixturesDir, "ddg-challenge.html");
+const fixtureSearxng = path.join(fixturesDir, "searxng-results.json");
+const fixtureHn = path.join(fixturesDir, "hn-algolia.json");
+const fixtureWiki = path.join(fixturesDir, "wikipedia-search.json");
 const fixtureHf = path.join(fixturesDir, "hf-models.json");
+const fixtureHfVideo = path.join(fixturesDir, "hf-video-models.json");
 const fixtureGithub = path.join(fixturesDir, "github-repos.json");
 const fixtureOllama = path.join(fixturesDir, "ollama-search.html");
 const legacySearch = path.join(fixturesDir, "legacy-search-v1.py");
+const bingRssSearch = path.join(fixturesDir, "legacy-search-bing-rss.py");
 
 afterEach(async () => {
   while (closers.length) {
@@ -91,13 +93,13 @@ describe("installStarterSkillPack", () => {
     fs.writeFileSync(path.join(skillDir, "search.py"), "print('v1')\n");
 
     installStarterSkillPack({ sourceDir, targetDir, overwrite: false });
-    fs.writeFileSync(path.join(skillDir, "SKILL.md"), "---\nname: web-search\ndescription: v2\n---\nSearch v2 with Bing RSS.\n");
-    fs.writeFileSync(path.join(skillDir, "search.py"), "print('v2 format=rss')\n");
+    fs.writeFileSync(path.join(skillDir, "SKILL.md"), "---\nname: web-search\ndescription: v2\n---\nSearch v2 with SearXNG.\n");
+    fs.writeFileSync(path.join(skillDir, "search.py"), "print('v2 searxng')\n");
 
     const result = installStarterSkillPack({ sourceDir, targetDir, overwrite: false });
     expect(result.updated).toContain("web-search");
     expect(fs.readFileSync(path.join(targetDir, "web-search", "SKILL.md"), "utf8")).toContain("Search v2");
-    expect(fs.readFileSync(path.join(targetDir, "web-search", "search.py"), "utf8")).toContain("format=rss");
+    expect(fs.readFileSync(path.join(targetDir, "web-search", "search.py"), "utf8")).toContain("searxng");
     const manifest = JSON.parse(fs.readFileSync(path.join(targetDir, STARTER_MANIFEST_NAME), "utf8")) as Record<string, string>;
     expect(manifest["web-search/search.py"]).toBe(sha256File(path.join(skillDir, "search.py")));
   });
@@ -116,8 +118,30 @@ describe("installStarterSkillPack", () => {
     const result = installStarterSkillPack({ sourceDir: packDir, targetDir, overwrite: false });
     expect(result.updated).toContain("web-search");
     const upgraded = fs.readFileSync(path.join(skillDir, "search.py"), "utf8");
-    expect(upgraded).toContain("format=rss");
-    expect(upgraded).toContain("BING_RSS");
+    expect(upgraded).toContain("SEARXNG_URL");
+    expect(upgraded).toContain("hn.algolia.com");
+    expect(upgraded).not.toContain("BING_RSS");
+  });
+
+  it("auto-upgrades an unmodified Bing RSS search.py on the first restart", () => {
+    const targetDir = fs.mkdtempSync(path.join(os.tmpdir(), "spark-skills-bing-"));
+    const skillDir = path.join(targetDir, "web-search");
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.copyFileSync(path.join(packDir, "web-search", "SKILL.md"), path.join(skillDir, "SKILL.md"));
+    fs.copyFileSync(bingRssSearch, path.join(skillDir, "search.py"));
+    const previous = fs.readFileSync(path.join(skillDir, "search.py"), "utf8");
+    expect(previous).toContain("SparkRemote/1.1");
+    expect(previous).toContain("BING_RSS");
+    expect(previous).toContain("format=rss");
+
+    const result = installStarterSkillPack({ sourceDir: packDir, targetDir, overwrite: false });
+    expect(result.updated).toContain("web-search");
+    const upgraded = fs.readFileSync(path.join(skillDir, "search.py"), "utf8");
+    expect(upgraded).toContain("SEARXNG_URL");
+    expect(upgraded).toContain("wikipedia.org");
+    expect(upgraded).not.toContain("BING_RSS");
+    const manifest = JSON.parse(fs.readFileSync(path.join(targetDir, STARTER_MANIFEST_NAME), "utf8")) as Record<string, string>;
+    expect(manifest["web-search/search.py"]).toBe(sha256File(path.join(packDir, "web-search", "search.py")));
   });
 
   it("preserves a user-customized skill file when overwrite is false", () => {
@@ -128,7 +152,7 @@ describe("installStarterSkillPack", () => {
 
     const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), "spark-skills-src-custom-"));
     fs.cpSync(packDir, sourceDir, { recursive: true });
-    fs.writeFileSync(path.join(sourceDir, "web-search", "search.py"), "#!/usr/bin/env python3\nprint('stock v3 format=rss')\n");
+    fs.writeFileSync(path.join(sourceDir, "web-search", "search.py"), "#!/usr/bin/env python3\nprint('stock v3 searxng')\n");
 
     const result = installStarterSkillPack({ sourceDir, targetDir, overwrite: false });
     expect(result.skipped).toContain("web-search");
@@ -173,43 +197,31 @@ describe("POST /api/skills/install-pack", () => {
 });
 
 describe("web-search helper", () => {
-  it("parses DuckDuckGo fixture HTML without network access", () => {
-    const results = parseJson(["--parse-html", fixtureHtml]);
-    expect(results[0]).toMatchObject({
-      title: "DGX Spark overview",
-      url: "https://example.com/spark",
-    });
-    expect(results.some((item) => item.url === "https://ollama.com/library")).toBe(true);
-    expect(results.some((item) => item.title === "Lite result title")).toBe(true);
-  });
-
-  it("parses Bing RSS fixture XML and strips HTML from descriptions", () => {
-    const results = parseJson(["--parse-rss", fixtureRss]);
+  it("parses SearXNG JSON fixtures without network access", () => {
+    const results = parseJson(["--parse-searxng", fixtureSearxng]);
     expect(results[0]).toMatchObject({
       title: "NVIDIA DGX Spark",
       url: "https://www.nvidia.com/en-us/products/workstations/dgx-spark/",
     });
     expect(String(results[0]?.snippet)).toContain("128 GB");
-    expect(String(results[0]?.snippet)).not.toContain("<b>");
     expect(results.some((item) => item.url === "https://ollama.com/library")).toBe(true);
   });
 
-  it("treats a DuckDuckGo challenge page as having no parsed results", () => {
-    const parsed = spawnSync("python3", [searchScript(), "--parse-html", fixtureChallenge], { encoding: "utf8" });
-    expect(parsed.status).toBe(0);
-    expect(parsed.stdout).toContain("No search results.");
-    const blocked = spawnSync(
-      "python3",
-      [
-        "-c",
-        "import importlib.util, pathlib, sys; p=pathlib.Path(sys.argv[1]); spec=importlib.util.spec_from_file_location('search', p); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); doc=pathlib.Path(sys.argv[2]).read_text(); print(m.is_blocked_search_page(202, doc)); print(m.is_blocked_search_page(200, doc))",
-        searchScript(),
-        fixtureChallenge,
-      ],
-      { encoding: "utf8" },
-    );
-    expect(blocked.status).toBe(0);
-    expect(blocked.stdout.trim().split("\n")).toEqual(["True", "True"]);
+  it("parses Hacker News Algolia and Wikipedia fixtures without network access", () => {
+    const hn = parseJson(["--parse-hn", fixtureHn]);
+    expect(hn[0]).toMatchObject({
+      title: "Mochi 1: The best open source video generation model",
+      url: "https://www.genmo.ai/",
+    });
+    expect(hn.some((item) => item.url === "https://news.ycombinator.com/item?id=43000002")).toBe(true);
+
+    const wiki = parseJson(["--parse-wiki", fixtureWiki]);
+    expect(wiki[0]).toMatchObject({
+      title: "Nvidia DGX",
+      url: "https://en.wikipedia.org/wiki/Nvidia_DGX",
+    });
+    expect(String(wiki[0]?.snippet)).toContain("128 GB");
+    expect(String(wiki[0]?.snippet)).not.toContain("<span");
   });
 
   it("parses Hugging Face, GitHub, and Ollama fixtures without network access", () => {
@@ -219,6 +231,13 @@ describe("web-search helper", () => {
       url: "https://huggingface.co/black-forest-labs/FLUX.1-schnell",
       pipeline_tag: "text-to-image",
     });
+
+    const video = parseJson(["--parse-hf", fixtureHfVideo]);
+    expect(video[0]).toMatchObject({
+      id: "QuantStack/Wan2.2-TI2V-5B-GGUF",
+      pipeline_tag: "text-to-video",
+    });
+    expect(video.some((item) => String(item.id).includes("mochi"))).toBe(true);
 
     const github = parseJson(["--parse-github", fixtureGithub]);
     expect(github[0]).toMatchObject({

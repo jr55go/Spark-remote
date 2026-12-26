@@ -1,0 +1,25 @@
+{
+  "hits": [
+    {
+      "title": "Mochi 1: The best open source video generation model",
+      "url": "https://www.genmo.ai/",
+      "points": 312,
+      "num_comments": 88,
+      "objectID": "41916213"
+    },
+    {
+      "title": "Wan 2.1: Open-source video generation",
+      "url": "https://github.com/Wan-Video/Wan2.1",
+      "points": 201,
+      "num_comments": 54,
+      "objectID": "43000001"
+    },
+    {
+      "title": "Ask HN: Local video models",
+      "url": "",
+      "points": 12,
+      "num_comments": 4,
+      "objectID": "43000002"
+    }
+  ]
+}

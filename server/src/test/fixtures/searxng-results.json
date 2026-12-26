@@ -1,0 +1,20 @@
+{
+  "query": "dgx spark unified memory",
+  "results": [
+    {
+      "title": "NVIDIA DGX Spark",
+      "url": "https://www.nvidia.com/en-us/products/workstations/dgx-spark/",
+      "content": "DGX Spark provides a complete local platform with 128 GB of unified memory."
+    },
+    {
+      "title": "Ollama library",
+      "url": "https://ollama.com/library",
+      "content": "Browse local models you can pull with ollama."
+    },
+    {
+      "title": "Open weight video models",
+      "url": "https://huggingface.co/models?pipeline_tag=text-to-video",
+      "content": "Public text-to-video checkpoints such as Wan and LTX-Video."
+    }
+  ]
+}
