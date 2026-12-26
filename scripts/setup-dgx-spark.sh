@@ -42,6 +42,14 @@ is_stock_spark_agents() {
   local file="$1"
   [[ -f "${file}" ]] || return 1
   # Keep user-customized instructions. Refresh only earlier stock Spark Remote copies.
+  if grep -Fq "128 GB unified LPDDR5X" "${file}"; then
+    return 1
+  fi
+  if grep -q "You are helping the owner of this DGX Spark" "${file}" \
+    && grep -q "CHANGE_LOG.md" "${file}" \
+    && grep -q "Never download a multi-GB model unless the user says yes" "${file}"; then
+    return 0
+  fi
   if grep -Fq "web-search/search.py" "${file}"; then
     return 1
   fi

@@ -2,11 +2,21 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { MemoryStats } from "./types.js";
 
 export type MediaKind = "image" | "video";
 
 export const MEDIA_CONTEXT_START = "[Spark Remote media context]";
 export const MEDIA_CONTEXT_END = "[End Spark Remote media context]";
+export const HARDWARE_CONTEXT_START = "[Spark Remote hardware context]";
+export const HARDWARE_CONTEXT_END = "[End Spark Remote hardware context]";
+
+export const DGX_SPARK_HARDWARE_PROFILE = [
+  "Machine: NVIDIA DGX Spark (GB10 Grace Blackwell Superchip, 128 GB unified LPDDR5X GPU/CPU RAM, ARM64 / aarch64 Linux, CUDA).",
+  "Unified memory is shared across the OS, Ollama, and any other swarms or containers running on the Spark. Always check live free memory with `free -h` and `ollama ps` before recommending or downloading a model.",
+  "Favor models and quantizations (GGUF / FP8 / BF16 / Q4_K_M / Q8_0) that fit comfortably in currently available unified memory (for example up to ~70–90 GB when idle, or smaller models when other swarms are using RAM) and that work on ARM64 (aarch64) Linux + CUDA. Never recommend x86_64-only wheels or binaries.",
+  "When searching for models (image, video, audio, LLM), automatically target DGX Spark 128 GB unified RAM class models: FLUX.1-dev / FLUX.1-schnell for images, Wan2.2 / LTX-Video / HunyuanVideo quantized or BF16 for video, and 30B–70B+ GGUF LLMs when RAM permits.",
+].join("\n");
 
 export interface MediaRequest {
   kind: MediaKind;
@@ -29,6 +39,7 @@ export interface MediaProbe {
   homeDir?: string;
   skillsDir?: string;
   extraRoots?: string[];
+  memory?: MemoryStats;
 }
 
 const GENERATE_VERB =
@@ -48,6 +59,20 @@ const IMAGE_OLLAMA =
   /\b(flux|stable-?diffusion|sdxl|sd3|playground-v|kandinsky|pixart|auraflow|hidream|kolors)\b/i;
 const VIDEO_OLLAMA = /\b(wan|ltx-?video|hunyuan-?video|cogvideo|mochi|animatediff)\b/i;
 const SKILL_MEDIA = /\b(image generat|video generat|text-to-image|txt2img|text-to-video|flux|comfyui|diffusers|stable diffusion)\b/i;
+
+const MODEL_DISCOVERY =
+  /\b(download|pull|install|recommend|search|find|compare|switch|which|what)\b[\s\S]{0,80}\b(model|models|llm|gguf|ollama|weights|checkpoint|quantization)\b/i;
+const MODEL_LIBRARY = /\b(ollama pull|hugging ?face|huggingface|ollama library)\b/i;
+const MODEL_FIT = /\b(models? (for|that fit)|fit(s|ting)? (in|on) (this )?(spark|ram|memory)|128 ?gb)\b/i;
+
+export function detectModelDiscoveryRequest(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (isCodingAsk(trimmed) && !MODEL_LIBRARY.test(trimmed) && !/\bollama pull\b/i.test(trimmed)) {
+    return false;
+  }
+  return MODEL_DISCOVERY.test(trimmed) || MODEL_LIBRARY.test(trimmed) || MODEL_FIT.test(trimmed);
+}
 
 export function detectMediaRequest(text: string): MediaRequest | null {
   const trimmed = text.trim();
@@ -161,25 +186,50 @@ export function generatorsFor(kind: MediaKind, generators: LocalGenerator[]): Lo
   return generators.filter((item) => item.media === "both" || item.media === kind);
 }
 
-export function buildMediaContextNote(kind: MediaKind, generators: LocalGenerator[]): string {
+export function formatLiveUnifiedRam(memory?: MemoryStats): string | undefined {
+  if (!memory || !Number.isFinite(memory.totalBytes) || memory.totalBytes <= 0) return undefined;
+  const totalGb = memory.totalBytes / 1024 ** 3;
+  const freeGb = Math.max(0, memory.availableBytes) / 1024 ** 3;
+  return `Live unified RAM from /proc/meminfo: ${freeGb.toFixed(1)} GB free of ${totalGb.toFixed(1)} GB total (${memory.usedPercent}% used).`;
+}
+
+export function buildHardwareContextNote(memory?: MemoryStats): string {
+  const lines = [HARDWARE_CONTEXT_START, DGX_SPARK_HARDWARE_PROFILE];
+  const live = formatLiveUnifiedRam(memory);
+  if (live) lines.push(live);
+  lines.push(
+    "Use this hardware profile automatically when looking at models to download. Do not ask the user what machine this is.",
+    HARDWARE_CONTEXT_END,
+  );
+  return lines.join("\n");
+}
+
+export function buildMediaContextNote(
+  kind: MediaKind,
+  generators: LocalGenerator[],
+  memory?: MemoryStats,
+): string {
   const matching = generatorsFor(kind, generators);
   const noun = kind === "video" ? "video" : "image";
   const lines = [
     MEDIA_CONTEXT_START,
     `OpenCode has NO built-in generate_image or generate_video tool. Do not invent tool names or output raw JSON tool calls such as {"name": "generate_image"}. Only use real OpenCode tools: bash, read, write, edit, glob, grep, webfetch.`,
+    DGX_SPARK_HARDWARE_PROFILE,
   ];
+  const live = formatLiveUnifiedRam(memory);
+  if (live) lines.push(live);
 
   if (!matching.length) {
     const recommendation =
       kind === "video"
-        ? "Wan, LTX-Video, or HunyuanVideo via ComfyUI or a local Python pipeline"
+        ? "Wan2.2, LTX-Video, or HunyuanVideo (quantized or BF16) via ComfyUI or a local Python pipeline"
         : "FLUX.1-schnell or FLUX.1-dev via Python diffusers or ComfyUI";
     const sizeHint = kind === "video" ? "~10-30 GB" : "~12-24 GB";
     lines.push(
       `No local ${noun} generator was found on this DGX Spark yet.`,
       "Do this:",
-      "1. Check free RAM and disk with `free -h` and `df -h`.",
-      `2. Recommend the best current local open-weight setup for an NVIDIA DGX Spark (128GB unified memory, ARM64 CUDA): ${recommendation}.`,
+      "1. Check free RAM and disk with `free -h`, `ollama ps`, and `df -h`.",
+      `2. Recommend the best current local open-weight setup for this NVIDIA DGX Spark (128 GB unified LPDDR5X, ARM64 / aarch64, CUDA): ${recommendation}.`,
       `3. Ask the user plainly: "You don't have a local image/video generator installed yet. Want me to download and set up <recommended model> (${sizeHint}) for you?"`,
       "Never download a multi-GB model unless the user says yes.",
     );
@@ -200,11 +250,18 @@ export function wrapPromptWithMediaContext(userText: string, note: string): stri
 }
 
 export function stripMediaContext(text: string): string {
-  if (!text.includes(MEDIA_CONTEXT_START)) return text;
-  const end = text.indexOf(MEDIA_CONTEXT_END);
-  if (end < 0) return text;
-  const rest = text.slice(end + MEDIA_CONTEXT_END.length).replace(/^\s*User request:\s*/i, "").trim();
-  return rest || text;
+  let next = text;
+  if (next.includes(HARDWARE_CONTEXT_START)) {
+    const end = next.indexOf(HARDWARE_CONTEXT_END);
+    if (end >= 0) {
+      next = next.slice(end + HARDWARE_CONTEXT_END.length).replace(/^\s*User request:\s*/i, "").trim() || next;
+    }
+  }
+  if (!next.includes(MEDIA_CONTEXT_START)) return next;
+  const end = next.indexOf(MEDIA_CONTEXT_END);
+  if (end < 0) return next;
+  const rest = next.slice(end + MEDIA_CONTEXT_END.length).replace(/^\s*User request:\s*/i, "").trim();
+  return rest || next;
 }
 
 function listSkillFiles(

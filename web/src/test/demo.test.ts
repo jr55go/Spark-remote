@@ -29,6 +29,29 @@ describe("demo engine", () => {
     expect(engine.getMessages("demo_spark").some((message) => message.routed?.category === "coding")).toBe(true);
   });
 
+  it("course-corrects a running demo turn without losing the new user message", async () => {
+    const engine = new DemoEngine();
+    const events: BridgeEvent[] = [];
+    const first = engine.runTurn("demo_spark", "Add a health check", "build", (event) => events.push(event));
+    const started = Date.now();
+    while (!events.some((event) => event.type === "session.status" && event.status === "running") && Date.now() - started < 4000) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const second = engine.runTurn(
+      "demo_spark",
+      "Stop editing and just explain the plan",
+      "plan",
+      (event) => events.push(event),
+      undefined,
+      { interrupt: true },
+    );
+    await first;
+    await second;
+    const texts = engine.getMessages("demo_spark").map((message) => message.text);
+    expect(texts).toContain("Stop editing and just explain the plan");
+    expect(engine.listSessions()[0]?.status).toBe("completed");
+  });
+
   it("skips write tools in plan mode", async () => {
     const engine = new DemoEngine();
     const events: BridgeEvent[] = [];

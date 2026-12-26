@@ -223,7 +223,39 @@ export class DemoEngine {
   automations = DEMO_AUTOMATIONS.map((item) => ({ ...item, trigger: { ...item.trigger }, action: { ...item.action } }));
   private pending = new Map<string, (decision: "once" | "always" | "reject") => void>();
   private abort: AbortController | null = null;
+  private turnSeq = 0;
   private syncedOnce = false;
+
+  reset() {
+    this.interrupt();
+    this.turnSeq += 1;
+    this.sessions = [
+      {
+        id: "demo_spark",
+        title: "spark-remote",
+        directory: "/home/spark/src/spark-remote",
+        status: "idle",
+        createdAt: Date.now() - 1000 * 60 * 12,
+        updatedAt: Date.now() - 1000 * 60 * 2,
+        agent: "build",
+        model: AUTO_MODEL,
+      },
+    ];
+    this.messages = new Map<string, ChatMessage[]>([
+      [
+        "demo_spark",
+        [
+          {
+            id: "demo_hello",
+            role: "assistant",
+            text: "Demo Mode is running locally in this browser. Send a message to watch a simulated OpenCode turn with tool calls and an approval card.",
+            createdAt: Date.now() - 1000 * 60 * 2,
+          },
+        ],
+      ],
+    ]);
+    this.resetLibrary();
+  }
 
   resetLibrary() {
     this.skills = DEMO_SKILLS.map((skill) => ({ ...skill }));
@@ -386,6 +418,7 @@ export class DemoEngine {
 
   interrupt() {
     this.abort?.abort();
+    this.rejectPending("reject");
   }
 
   async runTurn(
@@ -394,12 +427,18 @@ export class DemoEngine {
     mode: AgentMode,
     emit: (event: BridgeEvent) => void,
     selectedModel?: ModelRef,
+    options: { interrupt?: boolean } = {},
   ): Promise<void> {
+    const turnId = ++this.turnSeq;
     this.abort?.abort();
+    this.rejectPending("reject");
     this.abort = new AbortController();
     const signal = this.abort.signal;
     const session = this.sessions.find((item) => item.id === sessionID);
     if (!session) throw new Error("Demo session not found");
+    if (options.interrupt) {
+      session.status = "running";
+    }
     const auto = isAutoModel(selectedModel ?? session.model);
     const routed: RoutedModel | undefined = auto
       ? chooseDemoAutoModel(text, mode, this.models, this.health())
@@ -505,8 +544,17 @@ export class DemoEngine {
         session.status = "waiting";
         emit({ type: "session.status", sessionID, status: "waiting" });
         emit({ type: "permission.asked", sessionID, permission });
-        const decision = await new Promise<"once" | "always" | "reject">((resolve) => {
-          this.pending.set(permission.id, resolve);
+        const decision = await new Promise<"once" | "always" | "reject">((resolve, reject) => {
+          const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+          this.pending.set(permission.id, (value) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(value);
+          });
         });
         emit({ type: "permission.replied", sessionID, requestID: permission.id, decision });
 
@@ -562,6 +610,7 @@ export class DemoEngine {
       emit({ type: "session.status", sessionID, status: "completed" });
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
+        if (turnId !== this.turnSeq) return;
         session.status = "idle";
         emit({ type: "execution", sessionID, state: "interrupted" });
         emit({ type: "session.status", sessionID, status: "idle" });
@@ -569,6 +618,11 @@ export class DemoEngine {
       }
       throw error;
     }
+  }
+
+  private rejectPending(decision: "once" | "always" | "reject") {
+    for (const resolve of this.pending.values()) resolve(decision);
+    this.pending.clear();
   }
 
   private push(sessionID: string, message: ChatMessage) {

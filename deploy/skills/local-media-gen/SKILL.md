@@ -9,6 +9,14 @@ Use this skill when the user asks for an image, picture, illustration, video, or
 
 Never invent a `generate_image` tool. Use real local software through `bash`.
 
+## Hardware profile (always apply)
+
+This machine is an **NVIDIA DGX Spark** (GB10 Grace Blackwell Superchip) with **128 GB unified LPDDR5X GPU/CPU RAM**, **ARM64 / aarch64 Linux**, and **CUDA**. Apply this automatically when choosing image, video, or audio models.
+
+- Unified memory is shared across the OS, Ollama, and any other swarms or containers. Always check live free memory with `free -h` and `ollama ps` before recommending or downloading a model.
+- Favor models and quantizations (GGUF / FP8 / BF16 / Q4_K_M / Q8_0) that fit comfortably in currently available unified memory (for example up to ~70–90 GB when idle, or smaller models when other swarms are using RAM) and that work on ARM64 (`aarch64`) Linux + CUDA. Never recommend x86_64-only wheels or binaries.
+- Target DGX Spark 128 GB class media models: **FLUX.1-dev / FLUX.1-schnell** for images, and **Wan2.2 / LTX-Video / HunyuanVideo** quantized or BF16 for video.
+
 ## 1. Check what is already on this Spark
 
 ```bash
@@ -38,10 +46,10 @@ If the needed model is not already downloaded, stop and ask:
 
 Never download multi-GB weights unless the user says yes.
 
-On DGX Spark (128 GB unified memory, ARM64, CUDA):
+On DGX Spark (128 GB unified LPDDR5X, ARM64 / aarch64, CUDA):
 
-- Images: recommend **FLUX.1-schnell** through Python `diffusers`.
-- Video: recommend **Wan** or **LTX-Video** if disk and memory allow.
+- Images: recommend **FLUX.1-schnell** or **FLUX.1-dev** through Python `diffusers`.
+- Video: recommend **Wan2.2**, **LTX-Video**, or **HunyuanVideo** (quantized or BF16) if disk and memory allow.
 
 Search candidates with:
 

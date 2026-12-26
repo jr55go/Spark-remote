@@ -53,7 +53,12 @@ export class OpenCodeClient {
   async request<T>(
     method: string,
     pathname: string,
-    options: { query?: Record<string, string | undefined>; body?: unknown; timeoutMs?: number } = {},
+    options: {
+      query?: Record<string, string | undefined>;
+      body?: unknown;
+      timeoutMs?: number;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<T> {
     const url = new URL(pathname, `${this.config.opencodeUrl}/`);
     if (options.query) {
@@ -64,6 +69,11 @@ export class OpenCodeClient {
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 15000);
+    const onExternalAbort = () => controller.abort();
+    if (options.signal) {
+      if (options.signal.aborted) controller.abort();
+      else options.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
     try {
       const response = await this.fetchImpl(url, {
         method,
@@ -87,6 +97,9 @@ export class OpenCodeClient {
     } catch (error) {
       if (error instanceof OpenCodeError) throw error;
       const aborted = error instanceof Error && error.name === "AbortError";
+      if (aborted && options.signal?.aborted) {
+        throw new OpenCodeError("OpenCode request aborted.", 499);
+      }
       throw new OpenCodeError(
         aborted ? "OpenCode request timed out." : `Cannot reach OpenCode at ${this.config.opencodeUrl}.`,
         503,
@@ -94,6 +107,7 @@ export class OpenCodeClient {
       );
     } finally {
       clearTimeout(timeout);
+      options.signal?.removeEventListener("abort", onExternalAbort);
     }
   }
 

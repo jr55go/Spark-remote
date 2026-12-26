@@ -316,6 +316,11 @@ button {
   padding: 12px;
 }
 
+.steer-hint {
+  align-self: center;
+  font-size: 12px;
+}
+
 .mode-toggle,
 .agent-mode {
   display: inline-flex;

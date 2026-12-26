@@ -30,6 +30,8 @@ export const KNOWN_STOCK_HASHES = new Set([
   "474cc13432ad16a219c6eac61f866a048202435ac2e0afe173f9236cde1a96f2", // web-search/SKILL.md (Bing RSS pack)
   "791ac2a45231d040541c42303db6a39ce562ff6e731bd73c6cf105fda20a0e3a", // web-search/search.py (Bing RSS pack)
   "c6631359f200c119cdffd9759ca2f27b43d35b348a6fb9a3b71e10d5db5850b0", // model-manager/SKILL.md (Bing RSS pack)
+  "5a5b90aa264033697c44681af56edbeabbf400997305f648da0e492dff2cfeb8", // model-manager/SKILL.md (SearXNG pack)
+  "5759a9466406916d053bbc227ab95cc73f2e11f4fb4bc3eccc59477795752b2a", // local-media-gen/SKILL.md (SearXNG pack)
 ]);
 
 export interface InstallStarterSkillPackOptions {
