@@ -15,14 +15,54 @@
   --radius: 16px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
-  --app-height: 100dvh;
   font-family: "Segoe UI", "SF Pro Text", system-ui, sans-serif;
 }
 
 * { box-sizing: border-box; }
 html, body, #root {
   height: 100%;
+  overflow: hidden;
+}
+
+/*
+  iOS Home Screen PWAs refuse to present the software keyboard when every
+  ancestor of the focused field is a non-scrollable overflow:hidden shell.
+  Safari is more lenient, which is why the same tap works in the browser.
+*/
+html.standalone,
+html.standalone body,
+html.standalone #root {
+  height: auto;
   min-height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+html.standalone body::after {
+  content: "";
+  display: block;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+@media (display-mode: standalone) {
+  html, body, #root {
+    height: auto;
+    min-height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  body::after {
+    content: "";
+    display: block;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+  }
 }
 body {
   margin: 0;
@@ -43,8 +83,8 @@ button {
 }
 
 .app {
-  height: var(--app-height, 100dvh);
-  min-height: 0;
+  height: 100dvh;
+  min-height: 100dvh;
   display: grid;
   grid-template-rows: auto 1fr auto;
   overflow: hidden;
@@ -415,11 +455,14 @@ button {
 }
 
 .sr-file {
-  position: absolute;
+  position: fixed;
+  left: 0;
+  top: 0;
   width: 1px;
   height: 1px;
   opacity: 0;
   overflow: hidden;
+  pointer-events: none;
 }
 
 .listening {
@@ -474,6 +517,13 @@ button {
   max-height: 100%;
 }
 
+.composer,
+.composer textarea {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
 .composer textarea {
   width: 100%;
   min-height: 52px;
@@ -484,8 +534,6 @@ button {
   background: var(--bg-elev);
   padding: 12px;
   font-size: 16px;
-  -webkit-user-select: text;
-  user-select: text;
   touch-action: manipulation;
   -webkit-appearance: none;
   appearance: none;

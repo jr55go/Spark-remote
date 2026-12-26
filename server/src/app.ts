@@ -790,12 +790,23 @@ export function createApp(deps: AppDeps) {
   app.use("/api", api);
 
   if (fs.existsSync(config.staticDir)) {
-    app.use(express.static(config.staticDir, { index: false, maxAge: "1h" }));
+    app.use(
+      express.static(config.staticDir, {
+        index: false,
+        maxAge: "1h",
+        setHeaders(res, filePath) {
+          if (isUncachedUiAsset(filePath)) {
+            res.setHeader("Cache-Control", "no-cache");
+          }
+        },
+      }),
+    );
     app.get("*", (req, res, next) => {
       if (req.path.startsWith("/api/")) {
         next();
         return;
       }
+      res.setHeader("Cache-Control", "no-cache");
       res.sendFile(path.join(config.staticDir, "index.html"));
     });
   } else {
@@ -1028,6 +1039,17 @@ async function loadLiveAutoRouteContext(
     query: directory ? { "location[directory]": directory } : undefined,
   });
   return loadAutoRouteContext(config, normalizeModels(unwrapData(payload)));
+}
+
+function isUncachedUiAsset(filePath: string): boolean {
+  const base = path.basename(filePath);
+  return (
+    base === "index.html" ||
+    base === "sw.js" ||
+    base === "registerSW.js" ||
+    base === "manifest.webmanifest" ||
+    base.endsWith(".webmanifest")
+  );
 }
 
 export function pickAgent(agents: Array<{ id: string; name: string }>, mode: AgentMode): string | undefined {

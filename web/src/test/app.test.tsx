@@ -590,12 +590,31 @@ describe("Spark Remote UI", () => {
     expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
   });
 
-  it("focuses the composer textarea when its container is tapped", async () => {
+  it("lets a native tap focus the composer textarea without forcing focus from the form chrome", async () => {
+    const user = userEvent.setup();
     render(<App />);
-    const textarea = await screen.findByPlaceholderText("Message the agent");
+    const textarea = (await screen.findByPlaceholderText("Message the agent")) as HTMLTextAreaElement;
     const composer = document.querySelector(".composer") as HTMLFormElement;
+
     fireEvent.pointerDown(composer);
+    fireEvent.click(composer);
+    expect(textarea).not.toHaveFocus();
+
+    await user.click(textarea);
     expect(textarea).toHaveFocus();
+    expect(textarea).toBeEnabled();
+    expect(textarea).not.toHaveAttribute("readonly");
+    expect(textarea.readOnly).toBe(false);
+  });
+
+  it("keeps hidden file inputs from covering the composer textarea", async () => {
+    render(<App />);
+    await screen.findByPlaceholderText("Message the agent");
+    const fileInputs = [...document.querySelectorAll("input.sr-file")] as HTMLInputElement[];
+    expect(fileInputs.length).toBe(3);
+    for (const input of fileInputs) {
+      expect(input).toHaveAttribute("type", "file");
+    }
   });
 
   it("updates ThinkingBubble elapsed time on its own", async () => {
