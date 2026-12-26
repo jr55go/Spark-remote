@@ -1,0 +1,161 @@
+export type SessionStatus = "idle" | "running" | "waiting" | "completed" | "failed";
+export type AgentMode = "plan" | "build";
+export type ConnectionMode = "demo" | "live";
+
+export interface ModelRef {
+  id: string;
+  providerID: string;
+  variant?: string;
+}
+
+export interface ModelInfo {
+  id: string;
+  modelID: string;
+  providerID: string;
+  name: string;
+  enabled?: boolean;
+}
+
+export interface SessionInfo {
+  id: string;
+  title: string;
+  directory: string;
+  projectID?: string;
+  agent?: string;
+  model?: ModelRef;
+  status: SessionStatus;
+  updatedAt: number;
+  createdAt: number;
+}
+
+export interface ToolActivity {
+  id: string;
+  name: string;
+  kind: "read" | "edit" | "shell" | "git" | "search" | "other";
+  status: "running" | "completed" | "error";
+  summary: string;
+  detail?: string;
+}
+
+export interface ChatPart {
+  type: "text" | "reasoning" | "tool";
+  text?: string;
+  tool?: ToolActivity;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  text: string;
+  createdAt: number;
+  parts?: ChatPart[];
+}
+
+export interface PermissionCard {
+  id: string;
+  sessionID: string;
+  action: string;
+  resources: string[];
+  message?: string;
+}
+
+export type BridgeEvent =
+  | { type: "connected"; demo?: boolean }
+  | { type: "session.status"; sessionID: string; status: SessionStatus }
+  | { type: "text.delta"; sessionID: string; messageID?: string; delta: string }
+  | { type: "text.ended"; sessionID: string; messageID?: string; text?: string }
+  | { type: "reasoning.delta"; sessionID: string; delta: string }
+  | { type: "tool"; sessionID: string; tool: ToolActivity }
+  | { type: "permission.asked"; sessionID: string; permission: PermissionCard }
+  | { type: "permission.replied"; sessionID: string; requestID: string; decision?: string }
+  | {
+      type: "execution";
+      sessionID: string;
+      state: "started" | "succeeded" | "failed" | "interrupted";
+      error?: string;
+    }
+  | { type: "error"; sessionID?: string; message: string };
+
+export interface HealthReport {
+  ok: boolean;
+  bridge: {
+    ok: true;
+    version: string;
+    host: string;
+    port: number;
+    authRequired: boolean;
+  };
+  opencode: {
+    reachable: boolean;
+    url: string;
+    version?: string;
+    error?: string;
+    hint?: string;
+  };
+  vllm: { reachable: boolean; url: string; models?: string[]; error?: string };
+  ollama: { reachable: boolean; url: string; models?: string[]; error?: string };
+}
+
+export interface SettingsState {
+  bridgeUrl: string;
+  token: string;
+  notifications: boolean;
+  forceDemo: boolean;
+}
+
+export interface FolderListing {
+  path: string;
+  parent: string | null;
+  entries: Array<{ name: string; path: string; type: "directory" }>;
+}
+
+export type SkillSource = "global" | "project" | "catalog";
+
+export interface SkillInfo {
+  id: string;
+  name: string;
+  description: string;
+  source: SkillSource;
+  location?: string;
+}
+
+export type AutomationStatus = "active" | "paused" | "done";
+export type AutomationScheduleType = "cron" | "interval" | "once";
+export type AutomationActionType = "prompt" | "shell";
+
+export interface AutomationInfo {
+  id: string;
+  name: string;
+  description?: string;
+  status: AutomationStatus;
+  directory?: string;
+  sessionID?: string;
+  trigger: {
+    type: "cron" | "every" | "at" | "event";
+    cron?: string;
+    every?: string;
+    at?: string;
+    tz?: string;
+  };
+  action: {
+    type: AutomationActionType;
+    prompt?: string;
+    command?: string;
+  };
+  lastRunAt?: number;
+  nextDueAt?: number;
+  lastOutcome?: string;
+  runCount: number;
+}
+
+export interface AutomationWrite {
+  name: string;
+  description?: string;
+  scheduleType: AutomationScheduleType;
+  schedule: string;
+  actionType: AutomationActionType;
+  action: string;
+  tz?: string;
+}
+
+export type AppView = "chat" | "skills" | "automations";

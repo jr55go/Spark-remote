@@ -1,0 +1,511 @@
+import fs from "node:fs";
+import path from "node:path";
+import cors from "cors";
+import express, { type NextFunction, type Request, type Response } from "express";
+import { requireAuth } from "./auth.js";
+import {
+  AutomationFallbackStore,
+  createAutomation,
+  listAutomations,
+  mutateAutomation,
+  parseAutomationWrite,
+} from "./automations.js";
+import type { BridgeConfig } from "./config.js";
+import { listDirectories } from "./folders.js";
+import { buildHealth } from "./health.js";
+import { EventHub } from "./hub.js";
+import { addSkillCatalog, readSkillCatalogs, removeSkillCatalog } from "./opencode-config.js";
+import { discoverSkills } from "./skills.js";
+import {
+  normalizeAgents,
+  normalizeMessages,
+  normalizeModels,
+  normalizePermission,
+  normalizeProjects,
+  normalizeSession,
+} from "./normalize.js";
+import { OpenCodeClient, OpenCodeError, unwrapData } from "./opencode.js";
+import type { AgentMode } from "./types.js";
+
+export interface AppDeps {
+  config: BridgeConfig;
+  client?: OpenCodeClient;
+  hub?: EventHub;
+}
+
+export function createApp(deps: AppDeps) {
+  const { config } = deps;
+  const client = deps.client ?? new OpenCodeClient(config);
+  const hub = deps.hub ?? new EventHub(client);
+  const automationFallback = new AutomationFallbackStore();
+  const app = express();
+
+  app.disable("x-powered-by");
+  app.use(
+    cors({
+      origin: config.corsOrigins.length ? config.corsOrigins : true,
+      credentials: false,
+    }),
+  );
+  app.use(express.json({ limit: "1mb" }));
+
+  const api = express.Router();
+  api.use(requireAuth(config));
+
+  api.get("/health", async (_req, res, next) => {
+    try {
+      res.json(await buildHealth(config, client));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/models", async (req, res, next) => {
+    try {
+      const directory = queryString(req.query.directory);
+      const payload = await client.request<unknown>("GET", "/api/model", {
+        query: directory ? { "location[directory]": directory } : undefined,
+      });
+      res.json({ models: normalizeModels(unwrapData(payload)) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/agents", async (req, res, next) => {
+    try {
+      const directory = queryString(req.query.directory);
+      const payload = await client.request<unknown>("GET", "/api/agent", {
+        query: directory ? { "location[directory]": directory } : undefined,
+      });
+      res.json({ agents: normalizeAgents(unwrapData(payload)) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/projects", async (_req, res, next) => {
+    try {
+      const payload = await client.request<unknown>("GET", "/api/project");
+      res.json({ projects: normalizeProjects(payload) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/folders", async (req, res, next) => {
+    try {
+      res.json(await listDirectories(config.workspaceRoot, queryString(req.query.path)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/sessions", async (req, res, next) => {
+    try {
+      const payload = await client.request<unknown>("GET", "/api/session", {
+        query: {
+          limit: queryString(req.query.limit) ?? "100",
+          order: "desc",
+          directory: queryString(req.query.directory),
+          archived: "false",
+        },
+      });
+      const activePayload = await client.request<unknown>("GET", "/api/session/active").catch(() => ({ data: {} }));
+      const active = unwrapData<Record<string, unknown>>(activePayload) ?? {};
+      const sessions = unwrapData<unknown[]>(payload).map((item) => {
+        const session = normalizeSession(item, {
+          active: Boolean(active[normalizeSession(item).id]),
+        });
+        return { ...session, status: hub.statusFor(session.id, session.status) };
+      });
+      res.json({ sessions });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/sessions", async (req, res, next) => {
+    try {
+      const directory = String(req.body?.directory ?? "").trim();
+      const title = String(req.body?.title ?? "").trim();
+      const mode = (req.body?.mode === "plan" ? "plan" : "build") as AgentMode;
+      const model = req.body?.model;
+      if (!directory) {
+        res.status(400).json({ error: "invalid", message: "directory is required" });
+        return;
+      }
+      const agents = await loadAgents(client, directory);
+      const agent = pickAgent(agents, mode);
+      const created = unwrapData(
+        await client.request("POST", "/api/session", {
+          body: {
+            title: title || path.basename(directory) || "New session",
+            location: { directory },
+            agent,
+            model: model ?? undefined,
+          },
+        }),
+      );
+      res.status(201).json({ session: normalizeSession(created) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/sessions/:id", async (req, res, next) => {
+    try {
+      const payload = await client.request("GET", `/api/session/${encodeURIComponent(req.params.id)}`);
+      const session = normalizeSession(unwrapData(payload));
+      res.json({ session: { ...session, status: hub.statusFor(session.id, session.status) } });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.patch("/sessions/:id", async (req, res, next) => {
+    try {
+      const body: Record<string, unknown> = {};
+      if (typeof req.body?.title === "string") body.title = req.body.title;
+      if (typeof req.body?.archived === "boolean") body.archived = req.body.archived;
+      await client.request("PATCH", `/api/session/${encodeURIComponent(req.params.id)}`, { body });
+      res.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.delete("/sessions/:id", async (req, res, next) => {
+    try {
+      await client.request("DELETE", `/api/session/${encodeURIComponent(req.params.id)}`);
+      res.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/sessions/:id/messages", async (req, res, next) => {
+    try {
+      const payload = await client.request("GET", `/api/session/${encodeURIComponent(req.params.id)}/message`, {
+        query: { order: "asc", limit: "200" },
+      });
+      res.json({ messages: normalizeMessages(unwrapData(payload)) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/sessions/:id/prompt", async (req, res, next) => {
+    try {
+      const text = String(req.body?.text ?? "").trim();
+      if (!text) {
+        res.status(400).json({ error: "invalid", message: "text is required" });
+        return;
+      }
+      const sessionID = encodeURIComponent(req.params.id);
+      if (req.body?.model?.id && req.body?.model?.providerID) {
+        await client.request("POST", `/api/session/${sessionID}/model`, {
+          body: { model: req.body.model },
+        });
+      }
+      if (req.body?.mode === "plan" || req.body?.mode === "build") {
+        const session = normalizeSession(
+          unwrapData(await client.request("GET", `/api/session/${sessionID}`)),
+        );
+        const agents = await loadAgents(client, session.directory);
+        const agent = pickAgent(agents, req.body.mode);
+        if (agent) {
+          await client.request("POST", `/api/session/${sessionID}/agent`, { body: { agent } });
+        }
+      }
+      const payload = await client.request("POST", `/api/session/${sessionID}/prompt`, {
+        body: { text },
+      });
+      hub.broadcast({ type: "session.status", sessionID: req.params.id, status: "running" });
+      res.json({ ok: true, inbox: unwrapData(payload) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/sessions/:id/interrupt", async (req, res, next) => {
+    try {
+      await client.request("POST", `/api/session/${encodeURIComponent(req.params.id)}/interrupt`, {
+        body: {},
+      });
+      res.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/sessions/:id/mode", async (req, res, next) => {
+    try {
+      const mode = req.body?.mode === "plan" ? "plan" : "build";
+      const sessionID = encodeURIComponent(req.params.id);
+      const session = normalizeSession(unwrapData(await client.request("GET", `/api/session/${sessionID}`)));
+      const agents = await loadAgents(client, session.directory);
+      const agent = pickAgent(agents, mode);
+      if (!agent) {
+        res.status(409).json({
+          error: "agent_missing",
+          message: `No ${mode} agent is registered on this OpenCode server.`,
+        });
+        return;
+      }
+      await client.request("POST", `/api/session/${sessionID}/agent`, { body: { agent } });
+      res.json({ ok: true, agent, mode });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/sessions/:id/model", async (req, res, next) => {
+    try {
+      const model = req.body?.model;
+      if (!model?.id || !model?.providerID) {
+        res.status(400).json({ error: "invalid", message: "model.id and model.providerID are required" });
+        return;
+      }
+      await client.request("POST", `/api/session/${encodeURIComponent(req.params.id)}/model`, {
+        body: { model },
+      });
+      res.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/sessions/:id/permissions", async (req, res, next) => {
+    try {
+      const payload = await client.request(
+        "GET",
+        `/api/session/${encodeURIComponent(req.params.id)}/permission`,
+      );
+      const list = unwrapData<unknown[]>(payload) ?? [];
+      res.json({ permissions: list.map(normalizePermission).filter(Boolean) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/sessions/:id/permissions/:requestId", async (req, res, next) => {
+    try {
+      const decision = req.body?.decision;
+      if (decision !== "once" && decision !== "always" && decision !== "reject") {
+        res.status(400).json({ error: "invalid", message: "decision must be once, always, or reject" });
+        return;
+      }
+      await client.request(
+        "POST",
+        `/api/session/${encodeURIComponent(req.params.id)}/permission/${encodeURIComponent(req.params.requestId)}/reply`,
+        { body: { decision, message: req.body?.message ?? null } },
+      );
+      hub.broadcast({
+        type: "permission.replied",
+        sessionID: req.params.id,
+        requestID: req.params.requestId,
+        decision,
+      });
+      res.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/skills", async (req, res, next) => {
+    try {
+      const directory = queryString(req.query.directory);
+      res.json(await discoverSkills(config, client, directory));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/skills/catalogs", async (_req, res, next) => {
+    try {
+      const state = await readSkillCatalogs(config.opencodeConfigDir);
+      res.json({ catalogs: state.catalogs, path: state.path });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/skills/catalogs", async (req, res, next) => {
+    try {
+      const url = String(req.body?.url ?? "").trim();
+      if (!url) {
+        res.status(400).json({ error: "invalid", message: "url is required" });
+        return;
+      }
+      const state = await addSkillCatalog(config.opencodeConfigDir, url);
+      res.json({ catalogs: state.catalogs, path: state.path });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.delete("/skills/catalogs", async (req, res, next) => {
+    try {
+      const url = String(req.body?.url ?? req.query.url ?? "").trim();
+      if (!url) {
+        res.status(400).json({ error: "invalid", message: "url is required" });
+        return;
+      }
+      const state = await removeSkillCatalog(config.opencodeConfigDir, url);
+      res.json({ catalogs: state.catalogs, path: state.path });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/automations", async (req, res, next) => {
+    try {
+      const directory = queryString(req.query.directory);
+      res.json(await listAutomations(client, automationFallback, directory));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/automations", async (req, res, next) => {
+    try {
+      const input = parseAutomationWrite(req.body);
+      const sessionID = queryString(req.body?.sessionID);
+      const directory = queryString(req.body?.directory);
+      const created = await createAutomation(client, automationFallback, input, sessionID, directory);
+      res.status(201).json(created);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/automations/:id/pause", async (req, res, next) => {
+    try {
+      res.json(
+        await mutateAutomation(
+          client,
+          automationFallback,
+          req.params.id,
+          "pause",
+          queryString(req.body?.sessionID),
+          queryString(req.body?.directory),
+        ),
+      );
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/automations/:id/resume", async (req, res, next) => {
+    try {
+      res.json(
+        await mutateAutomation(
+          client,
+          automationFallback,
+          req.params.id,
+          "resume",
+          queryString(req.body?.sessionID),
+          queryString(req.body?.directory),
+        ),
+      );
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.delete("/automations/:id", async (req, res, next) => {
+    try {
+      res.json(
+        await mutateAutomation(
+          client,
+          automationFallback,
+          req.params.id,
+          "delete",
+          queryString(req.query.sessionID) ?? queryString(req.body?.sessionID),
+          queryString(req.query.directory) ?? queryString(req.body?.directory),
+        ),
+      );
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/events", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+    const id = hub.add(res);
+    const heartbeat = setInterval(() => {
+      res.write(`: ping\n\n`);
+    }, 15000);
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      hub.remove(id);
+    });
+  });
+
+  app.use("/api", api);
+
+  if (fs.existsSync(config.staticDir)) {
+    app.use(express.static(config.staticDir, { index: false, maxAge: "1h" }));
+    app.get("*", (req, res, next) => {
+      if (req.path.startsWith("/api/")) {
+        next();
+        return;
+      }
+      res.sendFile(path.join(config.staticDir, "index.html"));
+    });
+  } else {
+    app.get("/", (_req, res) => {
+      res
+        .status(503)
+        .type("text/plain")
+        .send("Spark Remote UI is not built yet. Run npm run build, then restart the bridge.");
+    });
+  }
+
+  app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (error instanceof OpenCodeError) {
+      res.status(error.status >= 400 ? error.status : 502).json({
+        error: "opencode",
+        message: error.message,
+        hint: error.hint,
+      });
+      return;
+    }
+    const status = typeof error === "object" && error && "status" in error ? Number((error as { status: number }).status) : 500;
+    res.status(status || 500).json({
+      error: "bridge",
+      message: error instanceof Error ? error.message : "Unexpected bridge error",
+    });
+  });
+
+  return { app, hub, client };
+}
+
+function queryString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+async function loadAgents(client: OpenCodeClient, directory?: string) {
+  const payload = await client.request<unknown>("GET", "/api/agent", {
+    query: directory ? { "location[directory]": directory } : undefined,
+  });
+  return normalizeAgents(unwrapData(payload));
+}
+
+export function pickAgent(agents: Array<{ id: string; name: string }>, mode: AgentMode): string | undefined {
+  const needle = mode === "plan" ? "plan" : "build";
+  const exact = agents.find((agent) => agent.id.toLowerCase() === needle || agent.name.toLowerCase() === needle);
+  if (exact) return exact.id;
+  const partial = agents.find(
+    (agent) => agent.id.toLowerCase().includes(needle) || agent.name.toLowerCase().includes(needle),
+  );
+  if (partial) return partial.id;
+  if (mode === "build") {
+    return agents.find((agent) => agent.id.toLowerCase() === "default")?.id ?? agents[0]?.id;
+  }
+  return undefined;
+}

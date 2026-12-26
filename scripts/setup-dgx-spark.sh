@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Idempotent DGX Spark setup for Spark Remote + OpenCode.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONFIG_DIR="${HOME}/.config/spark-remote"
+ENV_FILE="${CONFIG_DIR}/env"
+SYSTEMD_DIR="${HOME}/.config/systemd/user"
+ENABLE_TAILSCALE=0
+SKIP_OPENCODE_INSTALL=0
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/setup-dgx-spark.sh [--tailscale] [--skip-opencode-install]
+
+Installs or updates Spark Remote on Ubuntu ARM64 (DGX Spark):
+  - Node.js 20+ if missing
+  - OpenCode 2 if missing
+  - npm dependencies and production build
+  - ~/.config/spark-remote/env
+  - systemd user services for OpenCode and the PWA bridge
+
+Pass --tailscale to also run:
+  tailscale serve --bg --https=443 http://127.0.0.1:8787
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --tailscale) ENABLE_TAILSCALE=1; shift ;;
+    --skip-opencode-install) SKIP_OPENCODE_INSTALL=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown argument: $1" >&2; usage; exit 1 ;;
+  esac
+done
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1
+}
+
+echo "==> Checking host"
+uname -a
+if [[ "$(uname -m)" != "aarch64" && "$(uname -m)" != "arm64" ]]; then
+  echo "Note: this machine is $(uname -m). The script still works, but DGX Spark is ARM64."
+fi
+
+if ! need_cmd node || ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)'; then
+  echo "==> Installing Node.js 22.x"
+  if need_cmd apt-get; then
+    curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+    sudo apt-get install -y nodejs
+  else
+    echo "Install Node.js 20+ and re-run this script." >&2
+    exit 1
+  fi
+fi
+
+echo "==> Node $(node -v) / npm $(npm -v)"
+
+if [[ "${SKIP_OPENCODE_INSTALL}" -eq 0 ]] && ! need_cmd opencode && [[ ! -x "${HOME}/.opencode/bin/opencode" ]]; then
+  echo "==> Installing OpenCode 2"
+  curl -fsSL https://opencode.ai/v2/install | bash
+fi
+
+export PATH="${HOME}/.opencode/bin:${PATH}"
+if need_cmd opencode; then
+  echo "==> OpenCode $(opencode --version || true)"
+else
+  echo "OpenCode is not on PATH yet. Add ${HOME}/.opencode/bin to PATH."
+fi
+
+echo "==> Installing npm dependencies and building"
+cd "${ROOT}"
+npm install
+npm run build
+python3 scripts/generate-icons.py >/dev/null || true
+
+mkdir -p "${CONFIG_DIR}" "${SYSTEMD_DIR}" "${HOME}/.config/opencode"
+
+if [[ ! -f "${ENV_FILE}" ]]; then
+  echo "==> Writing ${ENV_FILE}"
+  PASSWORD="$(openssl rand -base64 24 | tr -d '\n')"
+  cat > "${ENV_FILE}" <<EOF
+OPENCODE_PASSWORD=${PASSWORD}
+OPENCODE_USERNAME=opencode
+OPENCODE_URL=http://127.0.0.1:4096
+BRIDGE_HOST=127.0.0.1
+BRIDGE_PORT=8787
+BRIDGE_TOKEN=
+VLLM_URL=http://127.0.0.1:8000
+OLLAMA_URL=http://127.0.0.1:11434
+SPARK_REMOTE_ROOT=${HOME}
+STATIC_DIR=${ROOT}/web/dist
+EOF
+  chmod 600 "${ENV_FILE}"
+else
+  echo "==> Keeping existing ${ENV_FILE}"
+  if ! grep -q '^STATIC_DIR=' "${ENV_FILE}"; then
+    echo "STATIC_DIR=${ROOT}/web/dist" >> "${ENV_FILE}"
+  fi
+fi
+
+if [[ ! -f "${HOME}/.config/opencode/opencode.json" && ! -f "${HOME}/.config/opencode/opencode.jsonc" ]]; then
+  echo "==> Installing example OpenCode config for local Ollama/vLLM"
+  cp "${ROOT}/deploy/opencode.json.example" "${HOME}/.config/opencode/opencode.json"
+fi
+
+echo "==> Installing systemd user units"
+sed "s|%h/src/spark-remote|${ROOT}|g; s|%h/.opencode/bin/opencode|${HOME}/.opencode/bin/opencode|g" \
+  "${ROOT}/deploy/systemd/opencode.service" > "${SYSTEMD_DIR}/opencode.service"
+sed "s|%h/src/spark-remote|${ROOT}|g" \
+  "${ROOT}/deploy/systemd/spark-remote.service" > "${SYSTEMD_DIR}/spark-remote.service"
+
+# Point WorkingDirectory at this clone even if it is not ~/src/spark-remote.
+sed -i "s|^WorkingDirectory=.*|WorkingDirectory=${ROOT}|" "${SYSTEMD_DIR}/spark-remote.service"
+sed -i "s|^ExecStart=.*|ExecStart=$(command -v node) ${ROOT}/server/dist/index.js|" "${SYSTEMD_DIR}/spark-remote.service"
+
+systemctl --user daemon-reload
+systemctl --user enable --now opencode.service spark-remote.service
+
+if need_cmd loginctl; then
+  sudo loginctl enable-linger "${USER}" || true
+fi
+
+echo
+echo "Spark Remote is installed."
+echo "  Bridge:  http://127.0.0.1:8787"
+echo "  Health:  curl -s http://127.0.0.1:8787/api/health"
+echo "  Logs:    journalctl --user -u opencode -u spark-remote -f"
+echo
+echo "Expose it privately over Tailscale HTTPS:"
+echo "  tailscale serve --bg --https=443 http://127.0.0.1:8787"
+echo "Then open the printed https://<spark>.<tailnet>.ts.net URL on your phone and Add to Home Screen."
+
+if [[ "${ENABLE_TAILSCALE}" -eq 1 ]]; then
+  if need_cmd tailscale; then
+    echo "==> Enabling Tailscale Serve"
+    tailscale serve --bg --https=443 http://127.0.0.1:8787
+    tailscale serve status || true
+  else
+    echo "tailscale is not installed. Install it from https://tailscale.com/download and re-run with --tailscale." >&2
+    exit 1
+  fi
+fi

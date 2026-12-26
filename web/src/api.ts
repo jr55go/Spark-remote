@@ -1,0 +1,152 @@
+import type {
+  AutomationInfo,
+  AutomationWrite,
+  ChatMessage,
+  FolderListing,
+  HealthReport,
+  ModelInfo,
+  ModelRef,
+  PermissionCard,
+  SessionInfo,
+  SettingsState,
+  SkillInfo,
+} from "./types";
+
+export class ApiError extends Error {
+  status: number;
+  hint?: string;
+  constructor(message: string, status: number, hint?: string) {
+    super(message);
+    this.status = status;
+    this.hint = hint;
+  }
+}
+
+export function apiBase(settings: SettingsState): string {
+  return settings.bridgeUrl.replace(/\/$/, "");
+}
+
+function headers(settings: SettingsState, extra: Record<string, string> = {}): HeadersInit {
+  const result: Record<string, string> = { accept: "application/json", ...extra };
+  if (settings.token) result.authorization = `Bearer ${settings.token}`;
+  return result;
+}
+
+async function request<T>(settings: SettingsState, path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${apiBase(settings)}${path}`, {
+    ...init,
+    headers: {
+      ...headers(settings, init.body ? { "content-type": "application/json" } : {}),
+      ...(init.headers ?? {}),
+    },
+  });
+  const text = await response.text();
+  const json = text ? safeJson(text) : undefined;
+  if (!response.ok) {
+    const message =
+      json && typeof json === "object" && "message" in json
+        ? String((json as { message: unknown }).message)
+        : `Request failed (${response.status})`;
+    const hint =
+      json && typeof json === "object" && "hint" in json ? String((json as { hint: unknown }).hint) : undefined;
+    throw new ApiError(message, response.status, hint);
+  }
+  return json as T;
+}
+
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { message: text };
+  }
+}
+
+export const api = {
+  health: (settings: SettingsState) => request<HealthReport>(settings, "/api/health"),
+  models: (settings: SettingsState) => request<{ models: ModelInfo[] }>(settings, "/api/models"),
+  sessions: (settings: SettingsState) => request<{ sessions: SessionInfo[] }>(settings, "/api/sessions"),
+  createSession: (
+    settings: SettingsState,
+    body: { directory: string; title?: string; mode: "plan" | "build"; model?: ModelRef },
+  ) =>
+    request<{ session: SessionInfo }>(settings, "/api/sessions", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  messages: (settings: SettingsState, id: string) =>
+    request<{ messages: ChatMessage[] }>(settings, `/api/sessions/${id}/messages`),
+  prompt: (
+    settings: SettingsState,
+    id: string,
+    body: { text: string; mode: "plan" | "build"; model?: ModelRef },
+  ) =>
+    request<{ ok: true }>(settings, `/api/sessions/${id}/prompt`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  interrupt: (settings: SettingsState, id: string) =>
+    request<{ ok: true }>(settings, `/api/sessions/${id}/interrupt`, { method: "POST", body: "{}" }),
+  setMode: (settings: SettingsState, id: string, mode: "plan" | "build") =>
+    request<{ ok: true }>(settings, `/api/sessions/${id}/mode`, {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    }),
+  setModel: (settings: SettingsState, id: string, model: ModelRef) =>
+    request<{ ok: true }>(settings, `/api/sessions/${id}/model`, {
+      method: "POST",
+      body: JSON.stringify({ model }),
+    }),
+  permissions: (settings: SettingsState, id: string) =>
+    request<{ permissions: PermissionCard[] }>(settings, `/api/sessions/${id}/permissions`),
+  reply: (settings: SettingsState, id: string, requestId: string, decision: "once" | "always" | "reject") =>
+    request<{ ok: true }>(settings, `/api/sessions/${id}/permissions/${requestId}`, {
+      method: "POST",
+      body: JSON.stringify({ decision }),
+    }),
+  folders: (settings: SettingsState, path?: string) =>
+    request<FolderListing>(settings, `/api/folders${path ? `?path=${encodeURIComponent(path)}` : ""}`),
+  skills: (settings: SettingsState, directory?: string) =>
+    request<{ skills: SkillInfo[]; catalogs: string[]; sources: string[] }>(
+      settings,
+      `/api/skills${directory ? `?directory=${encodeURIComponent(directory)}` : ""}`,
+    ),
+  catalogs: (settings: SettingsState) => request<{ catalogs: string[]; path: string }>(settings, "/api/skills/catalogs"),
+  addCatalog: (settings: SettingsState, url: string) =>
+    request<{ catalogs: string[]; path: string }>(settings, "/api/skills/catalogs", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    }),
+  removeCatalog: (settings: SettingsState, url: string) =>
+    request<{ catalogs: string[]; path: string }>(settings, "/api/skills/catalogs", {
+      method: "DELETE",
+      body: JSON.stringify({ url }),
+    }),
+  automations: (settings: SettingsState, directory?: string) =>
+    request<{ automations: AutomationInfo[]; via: "rest" | "fallback" }>(
+      settings,
+      `/api/automations${directory ? `?directory=${encodeURIComponent(directory)}` : ""}`,
+    ),
+  createAutomation: (settings: SettingsState, body: AutomationWrite & { sessionID?: string; directory?: string }) =>
+    request<{ automation?: AutomationInfo; via: "rest" | "fallback" }>(settings, "/api/automations", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  pauseAutomation: (settings: SettingsState, id: string, body: { sessionID?: string; directory?: string } = {}) =>
+    request<{ automation?: AutomationInfo; via: "rest" | "fallback" }>(settings, `/api/automations/${id}/pause`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  resumeAutomation: (settings: SettingsState, id: string, body: { sessionID?: string; directory?: string } = {}) =>
+    request<{ automation?: AutomationInfo; via: "rest" | "fallback" }>(settings, `/api/automations/${id}/resume`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteAutomation: (settings: SettingsState, id: string) =>
+    request<{ via: "rest" | "fallback" }>(settings, `/api/automations/${id}`, { method: "DELETE" }),
+  eventsUrl: (settings: SettingsState) => {
+    const url = new URL(`${apiBase(settings) || window.location.origin}/api/events`, window.location.origin);
+    if (settings.token) url.searchParams.set("token", settings.token);
+    return url.toString();
+  },
+};

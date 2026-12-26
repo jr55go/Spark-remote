@@ -1,0 +1,273 @@
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { AddressInfo } from "node:net";
+import { loadConfig, type BridgeConfig } from "../config.js";
+import { createApp } from "../app.js";
+import { OpenCodeClient } from "../opencode.js";
+
+export async function listen(server: http.Server): Promise<string> {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  return `http://127.0.0.1:${address.port}`;
+}
+
+export function json(res: http.ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+export async function startMockOpenCode(options: { automations?: boolean } = {}) {
+  const sessions = new Map<string, Record<string, unknown>>();
+  const automations = new Map<string, Record<string, unknown>>();
+  const commands: string[] = [];
+  const automationsEnabled = options.automations !== false;
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const auth = req.headers.authorization ?? "";
+    if (auth !== `Basic ${Buffer.from("opencode:secret").toString("base64")}`) {
+      json(res, 401, { message: "unauthorized" });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/info") {
+      json(res, 200, { version: "2.6.7", pid: 1, urls: [], paths: { tmp: "/tmp" } });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/model") {
+      json(res, 200, {
+        location: { directory: "/tmp" },
+        data: [
+          {
+            id: "qwen3-coder",
+            modelID: "qwen3-coder",
+            providerID: "ollama",
+            name: "Qwen3 Coder",
+            enabled: true,
+          },
+        ],
+      });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/agent") {
+      json(res, 200, {
+        location: { directory: "/tmp" },
+        data: [
+          { id: "plan", name: "plan", mode: "primary", hidden: false, permissions: [], request: {} },
+          { id: "build", name: "build", mode: "primary", hidden: false, permissions: [], request: {} },
+        ],
+      });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/project") {
+      json(res, 200, [{ id: "prj_1", canonical: "/tmp/demo", time: {}, sandboxes: [] }]);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/session") {
+      json(res, 200, { data: [...sessions.values()], cursor: {} });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/session/active") {
+      json(res, 200, { data: {} });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/session") {
+      const body = await readBody(req);
+      const id = "ses_test";
+      const session = {
+        id,
+        projectID: "prj_1",
+        title: body.title ?? "New session",
+        agent: body.agent,
+        model: body.model,
+        cost: 0,
+        tokens: {},
+        time: { created: Date.now(), updated: Date.now() },
+        location: body.location ?? { directory: "/tmp/demo" },
+      };
+      sessions.set(id, session);
+      json(res, 200, { data: session });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/session/ses_test") {
+      json(res, 200, { data: sessions.get("ses_test") });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/session/ses_test/message") {
+      json(res, 200, {
+        data: [
+          { id: "msg_1", type: "user", text: "hello", time: { created: 1 } },
+          {
+            id: "msg_2",
+            type: "assistant",
+            agent: "build",
+            model: { id: "qwen3-coder", providerID: "ollama" },
+            time: { created: 2 },
+            content: [
+              { type: "text", text: "Hi from OpenCode" },
+              {
+                type: "tool",
+                id: "call_1",
+                name: "read",
+                state: { status: "completed", input: { path: "README.md" }, content: [{ type: "text", text: "# Demo" }] },
+                time: { created: 2 },
+              },
+            ],
+          },
+        ],
+        cursor: {},
+      });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/session/ses_test/prompt") {
+      json(res, 200, { data: { id: "inb_1", text: "hello" } });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/session/ses_test/agent") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/session/ses_test/model") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/session/ses_test/permission/per_1/reply") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/skill") {
+      json(res, 200, {
+        location: { directory: url.searchParams.get("location[directory]") || "/tmp" },
+        data: [
+          {
+            id: "api-review",
+            name: "API Review",
+            description: "Skill advertised by OpenCode.",
+            path: "/tmp/demo/.opencode/skills/api-review/SKILL.md",
+            content: "# API Review",
+          },
+        ],
+      });
+      return;
+    }
+    if (url.pathname === "/api/experimental/automation" || url.pathname.startsWith("/api/experimental/automation/")) {
+      if (!automationsEnabled) {
+        json(res, 404, { message: "automations unavailable" });
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/api/experimental/automation") {
+        json(res, 200, { data: [...automations.values()] });
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/api/experimental/automation") {
+        const body = await readBody(req);
+        const id = `atm_${automations.size + 1}`;
+        const item = {
+          id,
+          name: body.name,
+          projectID: "prj_1",
+          directory: body.directory ?? "/tmp/demo",
+          sessionID: body.sessionID,
+          trigger: body.trigger,
+          tz: "UTC",
+          action: body.action,
+          status: "active",
+          runCount: 0,
+          time: { created: Date.now(), updated: Date.now() },
+        };
+        automations.set(id, item);
+        json(res, 200, { data: item });
+        return;
+      }
+      const pause = url.pathname.match(/^\/api\/experimental\/automation\/([^/]+)\/(pause|resume)$/);
+      if (req.method === "POST" && pause) {
+        const item = automations.get(pause[1]);
+        if (!item) {
+          json(res, 404, { message: "missing automation" });
+          return;
+        }
+        item.status = pause[2] === "pause" ? "paused" : "active";
+        json(res, 200, { data: item });
+        return;
+      }
+      const remove = url.pathname.match(/^\/api\/experimental\/automation\/([^/]+)$/);
+      if (req.method === "DELETE" && remove) {
+        automations.delete(remove[1]);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+    }
+    if (req.method === "POST" && url.pathname === "/api/session/ses_test/command") {
+      const body = await readBody(req);
+      commands.push(String(body.text ?? ""));
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/event") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({ type: "server.connected", data: {} })}\n\n`);
+      res.write(
+        `data: ${JSON.stringify({
+          type: "session.text.delta",
+          data: { sessionID: "ses_test", assistantMessageID: "msg_2", delta: "Hello" },
+        })}\n\n`,
+      );
+      req.on("close", () => res.end());
+      return;
+    }
+    json(res, 404, { message: `no mock for ${req.method} ${url.pathname}` });
+  });
+
+  const url = await listen(server);
+  return {
+    url,
+    commands,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.closeAllConnections?.();
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  };
+}
+
+export async function startBridge(opencodeUrl: string, token = "", extra: Partial<BridgeConfig> = {}) {
+  const homeDir = extra.homeDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "spark-home-"));
+  const config = loadConfig({
+    host: "127.0.0.1",
+    port: 0,
+    token,
+    opencodeUrl,
+    opencodePassword: "secret",
+    staticDir: "/tmp/spark-remote-missing-ui",
+    workspaceRoot: "/tmp",
+    vllmUrl: "http://127.0.0.1:9",
+    ollamaUrl: "http://127.0.0.1:9",
+    ...extra,
+    homeDir,
+    opencodeConfigDir: extra.opencodeConfigDir ?? path.join(homeDir, ".config", "opencode"),
+  });
+  const { app } = createApp({ config, client: new OpenCodeClient(config) });
+  const server = http.createServer(app);
+  const url = await listen(server);
+  return {
+    url,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.closeAllConnections?.();
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  };
+}
+
+async function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  if (!chunks.length) return {};
+  return JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+}

@@ -1,0 +1,16 @@
+[Unit]
+Description=Spark Remote PWA bridge
+After=network-online.target opencode.service
+Wants=opencode.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/spark-remote/env
+WorkingDirectory=%h/src/spark-remote
+ExecStart=/usr/bin/env node %h/src/spark-remote/server/dist/index.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

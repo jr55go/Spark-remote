@@ -1,0 +1,424 @@
+import type {
+  AgentMode,
+  AutomationInfo,
+  AutomationWrite,
+  BridgeEvent,
+  ChatMessage,
+  ModelInfo,
+  PermissionCard,
+  SessionInfo,
+  SkillInfo,
+  ToolActivity,
+} from "./types";
+
+const DEMO_SKILLS: SkillInfo[] = [
+  {
+    id: "dgx-health",
+    name: "DGX Health",
+    description: "Check vLLM, Ollama, GPU memory, and OpenCode serve status on the Spark.",
+    source: "global",
+    location: "~/.config/opencode/skills/dgx-health/SKILL.md",
+  },
+  {
+    id: "spark-remote",
+    name: "Spark Remote",
+    description: "Project conventions for the mobile PWA, bridge auth, and Tailscale Serve.",
+    source: "project",
+    location: "/home/spark/src/spark-remote/.opencode/skills/spark-remote/SKILL.md",
+  },
+  {
+    id: "git-release",
+    name: "Git Release",
+    description: "Draft a changelog, tag, and GitHub release from conventional commits.",
+    source: "catalog",
+    location: "https://opencodeskills.dev/catalog/",
+  },
+  {
+    id: "internal-comms",
+    name: "Internal Comms",
+    description: "Write status updates and incident notes in a consistent team voice.",
+    source: "catalog",
+    location: "https://opencodeskills.dev/catalog/",
+  },
+];
+
+const DEMO_AUTOMATIONS: AutomationInfo[] = [
+  {
+    id: "atm_nightly",
+    name: "Nightly typecheck",
+    description: "Run the workspace typecheck after hours.",
+    status: "active",
+    directory: "/home/spark/src/spark-remote",
+    trigger: { type: "cron", cron: "0 2 * * *", tz: "America/Los_Angeles" },
+    action: { type: "shell", command: "npm run typecheck" },
+    lastRunAt: Date.now() - 1000 * 60 * 60 * 9,
+    lastOutcome: "succeeded",
+    runCount: 14,
+  },
+  {
+    id: "atm_standup",
+    name: "Morning standup prompt",
+    description: "Ask the agent to summarize overnight session results.",
+    status: "paused",
+    directory: "/home/spark/src/spark-remote",
+    trigger: { type: "every", every: "1 day" },
+    action: { type: "prompt", prompt: "Summarize overnight OpenCode sessions and failing tests." },
+    lastRunAt: Date.now() - 1000 * 60 * 60 * 30,
+    lastOutcome: "succeeded",
+    runCount: 6,
+  },
+  {
+    id: "atm_once",
+    name: "Warm vLLM cache",
+    description: "One-off prompt to load the coder model before a demo.",
+    status: "active",
+    directory: "/home/spark/src/spark-remote",
+    trigger: { type: "at", at: "in 45 minutes" },
+    action: { type: "prompt", prompt: "Load qwen3-coder and confirm /api/health is green." },
+    runCount: 0,
+  },
+];
+
+const DEMO_MODELS: ModelInfo[] = [
+  { id: "qwen3-coder", modelID: "qwen3-coder", providerID: "ollama", name: "Qwen3 Coder 32B" },
+  { id: "nemotron-70b", modelID: "nemotron-70b", providerID: "vllm", name: "Nemotron 70B" },
+];
+
+function wait(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    });
+  });
+}
+
+export class DemoEngine {
+  sessions: SessionInfo[] = [
+    {
+      id: "demo_spark",
+      title: "spark-remote",
+      directory: "/home/spark/src/spark-remote",
+      status: "idle",
+      createdAt: Date.now() - 1000 * 60 * 12,
+      updatedAt: Date.now() - 1000 * 60 * 2,
+      agent: "build",
+      model: { id: "qwen3-coder", providerID: "ollama" },
+    },
+  ];
+  messages = new Map<string, ChatMessage[]>([
+    [
+      "demo_spark",
+      [
+        {
+          id: "demo_hello",
+          role: "assistant",
+          text: "Demo Mode is running locally in this browser. Send a message to watch a simulated OpenCode turn with tool calls and an approval card.",
+          createdAt: Date.now() - 1000 * 60 * 2,
+        },
+      ],
+    ],
+  ]);
+  models = DEMO_MODELS;
+  skills = DEMO_SKILLS.map((skill) => ({ ...skill }));
+  catalogs = ["https://opencodeskills.dev/catalog/"];
+  automations = DEMO_AUTOMATIONS.map((item) => ({ ...item, trigger: { ...item.trigger }, action: { ...item.action } }));
+  private pending = new Map<string, (decision: "once" | "always" | "reject") => void>();
+  private abort: AbortController | null = null;
+
+  resetLibrary() {
+    this.skills = DEMO_SKILLS.map((skill) => ({ ...skill }));
+    this.catalogs = ["https://opencodeskills.dev/catalog/"];
+    this.automations = DEMO_AUTOMATIONS.map((item) => ({
+      ...item,
+      trigger: { ...item.trigger },
+      action: { ...item.action },
+    }));
+  }
+
+  listSkills() {
+    return [...this.skills].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  addCatalog(url: string) {
+    const normalized = url.trim();
+    if (!this.catalogs.includes(normalized)) this.catalogs.push(normalized);
+    if (!this.skills.some((skill) => skill.id === "docs-writer")) {
+      this.skills.push({
+        id: "docs-writer",
+        name: "Docs Writer",
+        description: `Published skill from ${normalized}`,
+        source: "catalog",
+        location: normalized,
+      });
+    }
+    return [...this.catalogs];
+  }
+
+  removeCatalog(url: string) {
+    this.catalogs = this.catalogs.filter((item) => item !== url);
+    this.skills = this.skills.filter((skill) => skill.source !== "catalog" || skill.location !== url);
+    return [...this.catalogs];
+  }
+
+  listAutomations() {
+    return [...this.automations];
+  }
+
+  createAutomation(input: AutomationWrite) {
+    const automation: AutomationInfo = {
+      id: `atm_${Math.random().toString(36).slice(2, 8)}`,
+      name: input.name,
+      description: input.description,
+      status: "active",
+      directory: "/home/spark/src/spark-remote",
+      trigger:
+        input.scheduleType === "interval"
+          ? { type: "every", every: input.schedule }
+          : input.scheduleType === "once"
+            ? { type: "at", at: input.schedule }
+            : { type: "cron", cron: input.schedule },
+      action:
+        input.actionType === "shell"
+          ? { type: "shell", command: input.action }
+          : { type: "prompt", prompt: input.action },
+      runCount: 0,
+    };
+    this.automations.unshift(automation);
+    return automation;
+  }
+
+  setAutomationStatus(id: string, status: AutomationInfo["status"]) {
+    this.automations = this.automations.map((item) => (item.id === id ? { ...item, status } : item));
+  }
+
+  deleteAutomation(id: string) {
+    this.automations = this.automations.filter((item) => item.id !== id);
+  }
+
+  listSessions() {
+    return [...this.sessions].sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  createSession(input: { directory: string; title?: string; mode: AgentMode; model?: SessionInfo["model"] }) {
+    const session: SessionInfo = {
+      id: `demo_${Math.random().toString(36).slice(2, 8)}`,
+      title: input.title || input.directory.split("/").filter(Boolean).at(-1) || "New session",
+      directory: input.directory,
+      status: "idle",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      agent: input.mode,
+      model: input.model ?? { id: "qwen3-coder", providerID: "ollama" },
+    };
+    this.sessions.unshift(session);
+    this.messages.set(session.id, []);
+    return session;
+  }
+
+  getMessages(id: string) {
+    return this.messages.get(id) ?? [];
+  }
+
+  reply(requestId: string, decision: "once" | "always" | "reject") {
+    this.pending.get(requestId)?.(decision);
+    this.pending.delete(requestId);
+  }
+
+  interrupt() {
+    this.abort?.abort();
+  }
+
+  async runTurn(
+    sessionID: string,
+    text: string,
+    mode: AgentMode,
+    emit: (event: BridgeEvent) => void,
+  ): Promise<void> {
+    this.abort?.abort();
+    this.abort = new AbortController();
+    const signal = this.abort.signal;
+    const session = this.sessions.find((item) => item.id === sessionID);
+    if (!session) throw new Error("Demo session not found");
+
+    const user: ChatMessage = {
+      id: `u_${Date.now()}`,
+      role: "user",
+      text,
+      createdAt: Date.now(),
+    };
+    this.push(sessionID, user);
+    session.status = "running";
+    session.updatedAt = Date.now();
+    emit({ type: "session.status", sessionID, status: "running" });
+    emit({ type: "execution", sessionID, state: "started" });
+
+    const assistantId = `a_${Date.now()}`;
+    const assistant: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      text: "",
+      createdAt: Date.now(),
+      parts: [],
+    };
+    this.push(sessionID, assistant);
+
+    try {
+      await this.streamText(
+        sessionID,
+        assistant,
+        mode === "plan"
+          ? "Plan mode is read-only. I’ll inspect the project and propose a change without editing files."
+          : "I’ll inspect the project, draft the change, and ask before running anything on the Spark.",
+        emit,
+        signal,
+      );
+
+      await wait(280, signal);
+      this.emitTool(sessionID, assistant, emit, {
+        id: "tool_read",
+        name: "read",
+        kind: "read",
+        status: "running",
+        summary: "README.md",
+      });
+      await wait(420, signal);
+      this.emitTool(sessionID, assistant, emit, {
+        id: "tool_read",
+        name: "read",
+        kind: "read",
+        status: "completed",
+        summary: "README.md",
+        detail: "# Spark Remote\n\nMobile PWA for OpenCode on DGX Spark.",
+      });
+
+      if (mode === "plan") {
+        await this.streamText(
+          sessionID,
+          assistant,
+          `\n\nProposed plan:\n1. Add a compact \`/api/health\` check.\n2. Keep the bridge on loopback.\n3. Switch to Build when you want me to apply it.`,
+          emit,
+          signal,
+        );
+      } else {
+        await wait(240, signal);
+        this.emitTool(sessionID, assistant, emit, {
+          id: "tool_edit",
+          name: "edit",
+          kind: "edit",
+          status: "completed",
+          summary: "server/src/health.ts",
+          detail: "@@ -12,6 +12,9 @@\n export async function buildHealth() {\n+  // Report vLLM and Ollama reachability for the phone UI.\n   return report;\n }",
+        });
+
+        const permission: PermissionCard = {
+          id: `per_${Date.now()}`,
+          sessionID,
+          action: "shell",
+          resources: ["npm test"],
+          message: "Run the bridge and PWA tests on the Spark?",
+        };
+        session.status = "waiting";
+        emit({ type: "session.status", sessionID, status: "waiting" });
+        emit({ type: "permission.asked", sessionID, permission });
+        const decision = await new Promise<"once" | "always" | "reject">((resolve) => {
+          this.pending.set(permission.id, resolve);
+        });
+        emit({ type: "permission.replied", sessionID, requestID: permission.id, decision });
+
+        if (decision === "reject") {
+          await this.streamText(
+            sessionID,
+            assistant,
+            "\n\nOkay — I skipped `npm test`. The edit is still only in this demo transcript.",
+            emit,
+            signal,
+          );
+        } else {
+          session.status = "running";
+          emit({ type: "session.status", sessionID, status: "running" });
+          this.emitTool(sessionID, assistant, emit, {
+            id: "tool_shell",
+            name: "bash",
+            kind: "shell",
+            status: "running",
+            summary: "npm test",
+          });
+          await wait(700, signal);
+          this.emitTool(sessionID, assistant, emit, {
+            id: "tool_shell",
+            name: "bash",
+            kind: "shell",
+            status: "completed",
+            summary: "npm test",
+            detail: "✓ server  6 tests\n✓ web     4 tests",
+          });
+          this.emitTool(sessionID, assistant, emit, {
+            id: "tool_git",
+            name: "git",
+            kind: "git",
+            status: "completed",
+            summary: "git diff --stat",
+            detail: " server/src/health.ts | 3 +++\n 1 file changed, 3 insertions(+)",
+          });
+          await this.streamText(
+            sessionID,
+            assistant,
+            "\n\nTests passed in the demo. On the Spark this would be a real OpenCode turn against your local model.",
+            emit,
+            signal,
+          );
+        }
+      }
+
+      session.status = "completed";
+      session.updatedAt = Date.now();
+      emit({ type: "text.ended", sessionID, messageID: assistantId, text: assistant.text });
+      emit({ type: "execution", sessionID, state: "succeeded" });
+      emit({ type: "session.status", sessionID, status: "completed" });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        session.status = "idle";
+        emit({ type: "execution", sessionID, state: "interrupted" });
+        emit({ type: "session.status", sessionID, status: "idle" });
+        return;
+      }
+      throw error;
+    }
+  }
+
+  private push(sessionID: string, message: ChatMessage) {
+    const list = this.messages.get(sessionID) ?? [];
+    list.push(message);
+    this.messages.set(sessionID, list);
+  }
+
+  private emitTool(sessionID: string, assistant: ChatMessage, emit: (event: BridgeEvent) => void, tool: ToolActivity) {
+    const parts = assistant.parts ?? [];
+    const index = parts.findIndex((part) => part.tool?.id === tool.id);
+    if (index >= 0) parts[index] = { type: "tool", tool };
+    else parts.push({ type: "tool", tool });
+    assistant.parts = parts;
+    emit({ type: "tool", sessionID, tool });
+  }
+
+  private async streamText(
+    sessionID: string,
+    assistant: ChatMessage,
+    text: string,
+    emit: (event: BridgeEvent) => void,
+    signal: AbortSignal,
+  ) {
+    for (const chunk of text.split(/(\s+)/)) {
+      await wait(28, signal);
+      assistant.text += chunk;
+      const parts = assistant.parts ?? [];
+      const last = parts[parts.length - 1];
+      if (last?.type === "text") last.text = (last.text ?? "") + chunk;
+      else parts.push({ type: "text", text: chunk });
+      assistant.parts = parts;
+      emit({ type: "text.delta", sessionID, messageID: assistant.id, delta: chunk });
+    }
+  }
+}
