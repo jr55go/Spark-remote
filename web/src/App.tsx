@@ -51,6 +51,7 @@ export default function App() {
   const [draft, setDraft] = useState("");
   const [agentMode, setAgentMode] = useState<AgentMode>("build");
   const [thinkingSince, setThinkingSince] = useState<number | null>(null);
+  const [courseCorrecting, setCourseCorrecting] = useState(false);
   const [slowFirstToken, setSlowFirstToken] = useState(false);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -298,14 +299,16 @@ export default function App() {
 
   async function loadLiveMessages(id: string) {
     const payload = await api.messages(settings, id);
-    liveMessages.current = payload.messages;
-    setMessages(payload.messages);
+    const messages = softenInterruptMessages(payload.messages);
+    liveMessages.current = messages;
+    setMessages(messages);
     const pending = await api.permissions(settings, id).catch(() => ({ permissions: [] as PermissionCard[] }));
     setPermission(pending.permissions[0] ?? null);
   }
 
   function stopThinking() {
     setThinkingSince(null);
+    setCourseCorrecting(false);
     setSlowFirstToken(false);
   }
 
@@ -538,8 +541,9 @@ export default function App() {
   async function send(event?: FormEvent) {
     event?.preventDefault();
     const text = draft.trim();
-    if (!text || sending) return;
-    const steer = Boolean(active && (active.status === "running" || thinkingSince));
+    const steer = Boolean(active && (active.status === "running" || thinkingSince || courseCorrecting));
+    if (!text) return;
+    if (sending && !steer) return;
     setSending(true);
     setDraft("");
     setError("");
@@ -548,6 +552,7 @@ export default function App() {
       setLastRoute(null);
     }
     setThinkingSince(Date.now());
+    setCourseCorrecting(steer);
     setSlowFirstToken(false);
     stickToBottomRef.current = true;
     composerInteractingRef.current = false;
@@ -768,7 +773,7 @@ export default function App() {
   }
 
   const statusLabel = useMemo(() => statusText(active?.status ?? "idle"), [active?.status]);
-  const turnRunning = active?.status === "running" || Boolean(thinkingSince);
+  const turnRunning = active?.status === "running" || Boolean(thinkingSince) || courseCorrecting;
 
   useEffect(() => {
     if (view === "chat") return;
@@ -922,7 +927,7 @@ export default function App() {
         </div>
         <span className="status">
           <i className={`dot ${thinkingSince ? "running" : active?.status ?? "idle"}`} />
-          {thinkingSince ? "Thinking" : statusLabel}
+          {courseCorrecting ? "Course-correcting" : thinkingSince ? "Thinking" : statusLabel}
         </span>
         <RamChip memory={health?.memory} onOpen={() => setSheet("settings")} />
         <button className="icon-btn" onClick={() => setSheet("settings")} aria-label="Open settings">
@@ -986,7 +991,9 @@ export default function App() {
             {lastRoute && thinkingSince && lastAssistantRoute(messages)?.id !== lastRoute.id ? (
               <RoutePill routed={lastRoute} />
             ) : null}
-            {thinkingSince ? <ThinkingBubble startedAt={thinkingSince} /> : null}
+            {thinkingSince ? (
+              <ThinkingBubble startedAt={thinkingSince} label={courseCorrecting ? "Course-correcting" : "Thinking"} />
+            ) : null}
             {permission ? <ApprovalCard permission={permission} onDecide={decide} /> : null}
           </div>
           <form
@@ -1062,12 +1069,12 @@ export default function App() {
               <button
                 className="primary"
                 type="submit"
-                disabled={!draft.trim() || sending}
-                title={turnRunning ? "Adds guidance to the active run" : undefined}
+                disabled={!draft.trim() || (sending && !turnRunning)}
+                title={turnRunning ? "Course-correct the active run" : undefined}
               >
                 {turnRunning ? "Steer" : "Send"}
               </button>
-              {turnRunning ? <span className="muted steer-hint">Adds guidance to the active run</span> : null}
+              {turnRunning ? <span className="muted steer-hint">Course-correct the active run</span> : null}
             </div>
           </form>
         </section>
@@ -1500,7 +1507,13 @@ function RamChip({ memory, onOpen }: { memory?: MemoryStats; onOpen: () => void 
   );
 }
 
-export function ThinkingBubble({ startedAt }: { startedAt: number }) {
+export function ThinkingBubble({
+  startedAt,
+  label = "Thinking",
+}: {
+  startedAt: number;
+  label?: "Thinking" | "Course-correcting";
+}) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -1514,7 +1527,7 @@ export function ThinkingBubble({ startedAt }: { startedAt: number }) {
         <i />
         <i />
       </span>
-      Thinking… {seconds}s
+      {label}… {seconds}s
     </article>
   );
 }
@@ -1548,6 +1561,17 @@ function mergeReasoningPart(parts: ChatPart[] | undefined, delta: string): ChatP
 
 function isSteerInterruptNoise(message: string) {
   return /step interrupted|tool execution interrupted/i.test(message);
+}
+
+function softenInterruptMessages(messages: ChatMessage[]): ChatMessage[] {
+  return messages
+    .map((message) => {
+      if (message.role !== "assistant") return message;
+      const text = isSteerInterruptNoise(message.text) ? "" : message.text;
+      const parts = (message.parts ?? []).filter((part) => !part.text || !isSteerInterruptNoise(part.text));
+      return { ...message, text, parts };
+    })
+    .filter((message) => message.role !== "assistant" || Boolean(message.text.trim()) || Boolean(message.parts?.length));
 }
 
 function statusText(status: SessionStatus) {

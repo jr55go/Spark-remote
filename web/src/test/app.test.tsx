@@ -393,6 +393,46 @@ describe("Spark Remote UI", () => {
       expect(steer?.body).toMatchObject({ text: "actually write tests instead", interrupt: true });
     });
     expect(screen.getByText("actually write tests instead")).toBeInTheDocument();
+    expect(await screen.findByText(/Course-correcting… \d+s/)).toBeInTheDocument();
+  });
+
+  it("accepts a second steer while the run is still active", async () => {
+    const user = userEvent.setup();
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    stubLiveBridge({ messages: [], calls });
+
+    render(<App />);
+    expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText("Message the agent"), "start working");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await act(async () => {
+      FakeEventSource.instances.at(-1)?.emit({
+        type: "session.status",
+        sessionID: "ses_live",
+        status: "running",
+      });
+    });
+
+    const composer = screen.getByPlaceholderText("Course-correct or add instructions...");
+    await user.type(composer, "write tests first");
+    await user.click(screen.getByRole("button", { name: "Steer" }));
+    await waitFor(() => {
+      expect(calls.filter((call) => call.method === "POST" && call.url.includes("/prompt"))).toHaveLength(2);
+    });
+    expect(composer).toBeEnabled();
+    await user.type(composer, "and keep the public API stable");
+    expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Steer" }));
+    await waitFor(() => {
+      const prompts = calls.filter((call) => call.method === "POST" && call.url.includes("/prompt"));
+      expect(prompts).toHaveLength(3);
+      expect(prompts[1]?.body).toMatchObject({ text: "write tests first", interrupt: true });
+      expect(prompts[2]?.body).toMatchObject({ text: "and keep the public API stable", interrupt: true });
+    });
+    expect(screen.getByText("and keep the public API stable")).toBeInTheDocument();
+    expect(screen.getByText(/Course-correcting… \d+s/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(calls.some((call) => call.method === "POST" && call.url.includes("/abort"))).toBe(false);
   });
 
   it("keeps thinking and the chosen model visible when Steer sees interrupt and idle events", async () => {
@@ -434,9 +474,9 @@ describe("Spark Remote UI", () => {
       source?.emit({ type: "session.status", sessionID: "ses_live", status: "completed" });
     });
 
-    expect(screen.getByText(/Thinking… \d+s/)).toBeInTheDocument();
+    expect(screen.getByText(/Course-correcting… \d+s/)).toBeInTheDocument();
     expect(screen.getAllByText(/Auto → qwen3-coder · coding/)).toHaveLength(1);
-    expect(screen.getAllByText("Running").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Course-correcting").length).toBeGreaterThan(0);
     expect(screen.queryByText("Step interrupted")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Steer" })).toBeInTheDocument();
@@ -459,6 +499,7 @@ describe("Spark Remote UI", () => {
     });
     await waitFor(() => {
       expect(screen.queryByText(/Thinking…/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Course-correcting…/)).not.toBeInTheDocument();
       expect(screen.getAllByText("Completed").length).toBeGreaterThan(0);
     });
     expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
