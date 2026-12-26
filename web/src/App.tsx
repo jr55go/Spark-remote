@@ -1204,39 +1204,6 @@ export default function App() {
                 </button>
               </div>
             ) : null}
-            <input
-              ref={photoInputRef}
-              className="sr-file"
-              type="file"
-              accept="image/*"
-              multiple
-              onChange={(event) => {
-                addFiles(event.target.files);
-                event.target.value = "";
-              }}
-            />
-            <input
-              ref={cameraInputRef}
-              className="sr-file"
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(event) => {
-                addFiles(event.target.files);
-                event.target.value = "";
-              }}
-            />
-            <input
-              ref={fileInputRef}
-              className="sr-file"
-              type="file"
-              accept={ATTACH_ACCEPT}
-              multiple
-              onChange={(event) => {
-                addFiles(event.target.files);
-                event.target.value = "";
-              }}
-            />
             <textarea
               ref={composerRef}
               value={draft}
@@ -1490,6 +1457,46 @@ export default function App() {
           </div>
         </div>
       ) : null}
+
+      <input
+        ref={photoInputRef}
+        className="sr-file"
+        type="file"
+        accept="image/*"
+        multiple
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(event) => {
+          addFiles(event.target.files);
+          event.target.value = "";
+        }}
+      />
+      <input
+        ref={cameraInputRef}
+        className="sr-file"
+        type="file"
+        accept="image/*"
+        capture="environment"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(event) => {
+          addFiles(event.target.files);
+          event.target.value = "";
+        }}
+      />
+      <input
+        ref={fileInputRef}
+        className="sr-file"
+        type="file"
+        accept={ATTACH_ACCEPT}
+        multiple
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(event) => {
+          addFiles(event.target.files);
+          event.target.value = "";
+        }}
+      />
     </div>
   );
 }

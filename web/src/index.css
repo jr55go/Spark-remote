@@ -19,51 +19,7 @@
 }
 
 * { box-sizing: border-box; }
-html, body, #root {
-  height: 100%;
-  overflow: hidden;
-}
-
-/*
-  iOS Home Screen PWAs refuse to present the software keyboard when every
-  ancestor of the focused field is a non-scrollable overflow:hidden shell.
-  Safari is more lenient, which is why the same tap works in the browser.
-*/
-html.standalone,
-html.standalone body,
-html.standalone #root {
-  height: auto;
-  min-height: 100%;
-  overflow-x: hidden;
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-}
-
-html.standalone body::after {
-  content: "";
-  display: block;
-  width: 1px;
-  height: 1px;
-  pointer-events: none;
-}
-
-@media (display-mode: standalone) {
-  html, body, #root {
-    height: auto;
-    min-height: 100%;
-    overflow-x: hidden;
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  body::after {
-    content: "";
-    display: block;
-    width: 1px;
-    height: 1px;
-    pointer-events: none;
-  }
-}
+html, body, #root { height: 100%; overflow: hidden; }
 body {
   margin: 0;
   background: var(--bg);
@@ -462,7 +418,7 @@ button {
   height: 1px;
   opacity: 0;
   overflow: hidden;
-  pointer-events: none;
+  z-index: -1;
 }
 
 .listening {
@@ -535,8 +491,6 @@ button {
   padding: 12px;
   font-size: 16px;
   touch-action: manipulation;
-  -webkit-appearance: none;
-  appearance: none;
 }
 
 .steer-hint {
