@@ -4,6 +4,7 @@ import type {
   AutomationWrite,
   BridgeEvent,
   ChatMessage,
+  HealthReport,
   ModelInfo,
   PermissionCard,
   SessionInfo,
@@ -83,6 +84,40 @@ const DEMO_MODELS: ModelInfo[] = [
   { id: "qwen3-coder", modelID: "qwen3-coder", providerID: "ollama", name: "Qwen3 Coder 32B" },
   { id: "nemotron-70b", modelID: "nemotron-70b", providerID: "vllm", name: "Nemotron 70B" },
 ];
+
+const GB = 1024 ** 3;
+
+export const DEMO_HEALTH: HealthReport = {
+  ok: true,
+  bridge: { ok: true, version: "1.0.0", host: "127.0.0.1", port: 8787, authRequired: false },
+  opencode: { reachable: true, url: "http://127.0.0.1:4096", version: "2.6.7" },
+  memory: {
+    totalBytes: 128 * GB,
+    usedBytes: 97.4 * GB,
+    availableBytes: 30.6 * GB,
+    usedPercent: 76.1,
+  },
+  vllm: { reachable: true, url: "http://127.0.0.1:8000", models: ["nemotron-70b"] },
+  ollama: {
+    reachable: true,
+    url: "http://127.0.0.1:11434",
+    models: ["qwen3-coder", "llama3.1:70b"],
+    loaded: [
+      {
+        name: "qwen3-coder:32b",
+        sizeBytes: 22.4 * GB,
+        sizeVramBytes: 22.4 * GB,
+        expiresAt: new Date(Date.now() + 1000 * 60 * 4).toISOString(),
+      },
+      {
+        name: "llama3.1:70b",
+        sizeBytes: 48.6 * GB,
+        sizeVramBytes: 48.6 * GB,
+        expiresAt: new Date(Date.now() + 1000 * 60 * 12).toISOString(),
+      },
+    ],
+  },
+};
 
 function wait(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -197,6 +232,17 @@ export class DemoEngine {
     this.automations = this.automations.filter((item) => item.id !== id);
   }
 
+  health(): HealthReport {
+    return {
+      ...DEMO_HEALTH,
+      memory: { ...DEMO_HEALTH.memory },
+      ollama: {
+        ...DEMO_HEALTH.ollama,
+        loaded: DEMO_HEALTH.ollama.loaded?.map((model) => ({ ...model })),
+      },
+    };
+  }
+
   listSessions() {
     return [...this.sessions].sort((a, b) => b.updatedAt - a.updatedAt);
   }
@@ -265,6 +311,14 @@ export class DemoEngine {
     this.push(sessionID, assistant);
 
     try {
+      await wait(420, signal);
+      await this.streamReasoning(
+        sessionID,
+        assistant,
+        "Checking the Spark workspace and which local model is loaded.",
+        emit,
+        signal,
+      );
       await this.streamText(
         sessionID,
         assistant,
@@ -401,6 +455,24 @@ export class DemoEngine {
     else parts.push({ type: "tool", tool });
     assistant.parts = parts;
     emit({ type: "tool", sessionID, tool });
+  }
+
+  private async streamReasoning(
+    sessionID: string,
+    assistant: ChatMessage,
+    text: string,
+    emit: (event: BridgeEvent) => void,
+    signal: AbortSignal,
+  ) {
+    for (const chunk of text.split(/(\s+)/)) {
+      await wait(22, signal);
+      const parts = assistant.parts ?? [];
+      const last = parts[parts.length - 1];
+      if (last?.type === "reasoning") last.text = (last.text ?? "") + chunk;
+      else parts.push({ type: "reasoning", text: chunk });
+      assistant.parts = parts;
+      emit({ type: "reasoning.delta", sessionID, messageID: assistant.id, delta: chunk });
+    }
   }
 
   private async streamText(

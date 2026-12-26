@@ -22,6 +22,31 @@ describe("normalize", () => {
       }),
     ).toEqual([{ type: "text.delta", sessionID: "ses_1", messageID: undefined, delta: "Hi" }]);
 
+    expect(
+      normalizeOpenCodeEvent({
+        type: "session.reasoning.delta",
+        data: { sessionID: "ses_1", assistantMessageID: "msg_2", delta: "plan" },
+      }),
+    ).toEqual([{ type: "reasoning.delta", sessionID: "ses_1", messageID: "msg_2", delta: "plan" }]);
+
+    expect(
+      normalizeOpenCodeEvent({
+        type: "session.status",
+        data: { sessionID: "ses_1", status: { type: "idle" } },
+      }),
+    ).toEqual([{ type: "session.status", sessionID: "ses_1", status: "idle" }]);
+
+    expect(
+      normalizeOpenCodeEvent({
+        type: "session.execution.failed",
+        data: { sessionID: "ses_1", error: { message: "model load failed" } },
+      }),
+    ).toEqual([
+      { type: "execution", sessionID: "ses_1", state: "failed", error: "model load failed" },
+      { type: "session.status", sessionID: "ses_1", status: "failed" },
+      { type: "error", sessionID: "ses_1", message: "model load failed" },
+    ]);
+
     const asked = normalizeOpenCodeEvent({
       type: "permission.asked",
       data: { id: "per_1", sessionID: "ses_1", action: "shell", resources: ["npm test"] },
@@ -79,6 +104,8 @@ describe("bridge server", () => {
     expect(health.opencode.version).toBe("2.6.7");
     expect(health.vllm.reachable).toBe(false);
     expect(health.ollama.reachable).toBe(false);
+    expect(health.memory.totalBytes).toBeGreaterThan(0);
+    expect(health.ollama.loaded).toEqual([]);
 
     const created = await fetch(`${bridge.url}/api/sessions`, {
       method: "POST",

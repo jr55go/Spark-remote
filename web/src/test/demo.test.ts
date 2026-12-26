@@ -20,6 +20,7 @@ describe("demo engine", () => {
     }
     await turn;
 
+    expect(events.some((event) => event.type === "reasoning.delta")).toBe(true);
     expect(events.some((event) => event.type === "text.delta")).toBe(true);
     expect(events.some((event) => event.type === "tool")).toBe(true);
     expect(events.some((event) => event.type === "session.status" && event.status === "completed")).toBe(true);
@@ -32,6 +33,16 @@ describe("demo engine", () => {
     await engine.runTurn("demo_spark", "Plan a health check", "plan", (event) => events.push(event));
     expect(events.some((event) => event.type === "permission.asked")).toBe(false);
     expect(engine.getMessages("demo_spark").at(-1)?.text).toMatch(/Plan mode/);
+  });
+});
+
+describe("demo health", () => {
+  it("includes sample unified memory and loaded Ollama models", () => {
+    const engine = new DemoEngine();
+    const health = engine.health();
+    expect(health.memory.totalBytes).toBe(128 * 1024 ** 3);
+    expect(health.memory.usedPercent).toBeGreaterThan(0);
+    expect(health.ollama.loaded?.some((model) => model.name.includes("llama3.1:70b"))).toBe(true);
   });
 });
 

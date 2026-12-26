@@ -167,6 +167,56 @@ button {
   border: 1px solid var(--line);
 }
 
+.bubble.system {
+  border-color: #6a5424;
+  background: #241c10;
+  color: #ffe7b8;
+}
+
+.bubble.thinking {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.thinking-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.thinking-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--blue);
+  animation: thinking-pulse 1s ease-in-out infinite;
+}
+
+.thinking-dots i:nth-child(2) { animation-delay: 0.15s; }
+.thinking-dots i:nth-child(3) { animation-delay: 0.3s; }
+
+@keyframes thinking-pulse {
+  0%, 80%, 100% { opacity: 0.25; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-2px); }
+}
+
+.ram-chip {
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.ram-chip.ok { color: var(--mint); border-color: #2c6b54; }
+.ram-chip.warn { color: #1b1406; background: var(--amber); border-color: var(--amber); }
+.ram-chip.danger { color: #2a0d0d; background: var(--rose); border-color: var(--rose); }
+
 .bubble pre, .tool pre, .approval pre {
   max-width: 100%;
   overflow: auto;
@@ -381,9 +431,56 @@ button {
   padding: 0;
 }
 
+.health-stack {
+  display: grid;
+  gap: 10px;
+}
+
 .health-grid {
   display: grid;
   gap: 8px;
+}
+
+.memory-card, .loaded-models {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.memory-card-head, .loaded-model {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.memory-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: #0a0e12;
+  overflow: hidden;
+}
+
+.memory-bar i {
+  display: block;
+  height: 100%;
+  background: var(--mint);
+}
+
+.memory-bar i.warn { background: var(--amber); }
+.memory-bar i.danger { background: var(--rose); }
+
+.memory-warn {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #241c10;
+  border: 1px solid #6a5424;
+  color: #ffe7b8;
+  font-size: 13px;
 }
 
 .health-grid div {
@@ -577,5 +674,6 @@ button {
 
 @media (max-width: 959px) {
   .hide-mobile { display: none !important; }
-  .topbar .status { max-width: 28vw; }
+  .topbar .status { max-width: 22vw; }
+  .ram-chip { padding: 0 8px; }
 }

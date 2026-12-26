@@ -18,7 +18,9 @@ import type {
   ConnectionMode,
   FolderListing,
   HealthReport,
+  MemoryStats,
   ModelInfo,
+  ModelRef,
   PermissionCard,
   SessionInfo,
   SessionStatus,
@@ -37,8 +39,12 @@ export default function App() {
   const [activeId, setActiveId] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [models, setModels] = useState<ModelInfo[]>([]);
+  const [preferredModel, setPreferredModel] = useState<ModelRef | undefined>();
   const [draft, setDraft] = useState("");
   const [agentMode, setAgentMode] = useState<AgentMode>("build");
+  const [thinkingSince, setThinkingSince] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [sending, setSending] = useState(false);
   const [permission, setPermission] = useState<PermissionCard | null>(null);
   const [sheet, setSheet] = useState<"sessions" | "settings" | "new" | null>(null);
   const [error, setError] = useState("");
@@ -55,9 +61,18 @@ export default function App() {
   const speechRef = useRef<SpeechHandle | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const liveMessages = useRef<ChatMessage[]>([]);
+  const activeIdRef = useRef(activeId);
+  const handleEventRef = useRef<(event: BridgeEvent) => void>(() => undefined);
 
   const active = sessions.find((session) => session.id === activeId) ?? sessions[0];
-  const selectedModel = active?.model ?? models[0];
+  const selectedModelInfo =
+    models.find((model) => preferredModel && model.id === preferredModel.id && model.providerID === preferredModel.providerID) ??
+    models.find((model) => active?.model && model.id === active.model.id && model.providerID === active.model.providerID) ??
+    models[0];
+  const selectedModel = selectedModelInfo
+    ? { id: selectedModelInfo.id, providerID: selectedModelInfo.providerID }
+    : preferredModel ?? active?.model;
+  activeIdRef.current = active?.id ?? activeId;
 
   useEffect(() => {
     saveSettings(settings);
@@ -70,24 +85,48 @@ export default function App() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
-  }, [messages, permission]);
+  }, [messages, permission, thinkingSince]);
+
+  useEffect(() => {
+    if (!thinkingSince) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [thinkingSince]);
+
+  useEffect(() => {
+    if (!thinkingSince) return;
+    const elapsed = now - thinkingSince;
+    if (elapsed < 25000) return;
+    setError((current) =>
+      current ||
+      "Still waiting for the first token. A large local model may still be loading into unified memory — check the RAM chip if this stays quiet.",
+    );
+  }, [thinkingSince, now]);
 
   useEffect(() => {
     if (mode !== "live") return;
     const source = new EventSource(api.eventsUrl(settings));
     source.onmessage = (event) => {
       try {
-        handleEvent(JSON.parse(event.data) as BridgeEvent);
+        handleEventRef.current(JSON.parse(event.data) as BridgeEvent);
       } catch {
         // Ignore keep-alives and malformed frames.
       }
     };
     source.onerror = () => {
+      setThinkingSince(null);
       setError("Live event stream disconnected. Demo Mode stays available in Settings.");
     };
     return () => source.close();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, settings.bridgeUrl, settings.token]);
+
+  useEffect(() => {
+    if (mode !== "live") return;
+    const timer = window.setInterval(() => {
+      void api.health(settings).then(setHealth).catch(() => undefined);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [mode, settings]);
 
   async function refreshConnection() {
     setError("");
@@ -108,6 +147,8 @@ export default function App() {
       setModels(modelPayload.models);
       const nextId = sessionPayload.sessions[0]?.id ?? "";
       setActiveId(nextId);
+      const nextModel = sessionPayload.sessions[0]?.model ?? modelPayload.models[0];
+      if (nextModel) setPreferredModel({ id: nextModel.id, providerID: nextModel.providerID });
       if (nextId) await loadLiveMessages(nextId);
       else setMessages([]);
       await loadLibrary("live", sessionPayload.sessions[0]?.directory);
@@ -119,11 +160,14 @@ export default function App() {
   function enterDemo(reason?: string) {
     setMode("demo");
     demo.resetLibrary();
+    setHealth(demo.health());
     setSessions(demo.listSessions());
     setModels(demo.models);
     const first = demo.listSessions()[0];
     setActiveId(first?.id ?? "");
+    setPreferredModel(first?.model ?? demo.models[0]);
     setMessages(first ? demo.getMessages(first.id) : []);
+    setThinkingSince(null);
     setSkills(demo.listSkills());
     setCatalogs([...demo.catalogs]);
     setAutomations(demo.listAutomations());
@@ -166,8 +210,13 @@ export default function App() {
     setPermission(pending.permissions[0] ?? null);
   }
 
+  function stopThinking() {
+    setThinkingSince(null);
+  }
+
   function handleEvent(event: BridgeEvent) {
     if (event.type === "error") {
+      if (!/retry/i.test(event.message)) stopThinking();
       setError(event.message);
       return;
     }
@@ -175,6 +224,12 @@ export default function App() {
       setSessions((current) =>
         current.map((session) => (session.id === event.sessionID ? { ...session, status: event.status } : session)),
       );
+      if (event.status === "completed" || event.status === "failed" || event.status === "idle" || event.status === "waiting") {
+        if (event.sessionID === activeIdRef.current) stopThinking();
+      }
+      if (event.status === "failed" && event.sessionID === activeIdRef.current) {
+        setError((current) => current || "The agent turn failed.");
+      }
       if (settings.notifications && (event.status === "completed" || event.status === "waiting")) {
         notify(
           event.status === "waiting" ? "Approval needed" : "Session finished",
@@ -183,6 +238,7 @@ export default function App() {
       }
     }
     if (event.type === "permission.asked") {
+      stopThinking();
       setPermission(event.permission);
       setSessions((current) =>
         current.map((session) =>
@@ -191,12 +247,48 @@ export default function App() {
       );
     }
     if (event.type === "permission.replied") setPermission(null);
-    if ("sessionID" in event && event.sessionID && event.sessionID !== activeId) return;
-    if (event.type === "text.delta") appendAssistant(event.delta, event.messageID);
-    if (event.type === "tool") upsertTool(event.tool);
-    if (event.type === "execution" && event.state !== "started" && mode === "live" && activeId) {
-      void loadLiveMessages(activeId);
+    if ("sessionID" in event && event.sessionID && event.sessionID !== activeIdRef.current) return;
+    if (event.type === "text.delta") {
+      stopThinking();
+      appendAssistant(event.delta, event.messageID);
     }
+    if (event.type === "reasoning.delta") {
+      stopThinking();
+      appendReasoning(event.delta, event.messageID);
+    }
+    if (event.type === "tool") {
+      stopThinking();
+      upsertTool(event.tool);
+    }
+    if (event.type === "execution" && event.state === "failed") {
+      stopThinking();
+      setError(event.error || "OpenCode execution failed.");
+    }
+    if (event.type === "execution" && event.state !== "started") {
+      stopThinking();
+      if (mode === "live" && activeIdRef.current) void loadLiveMessages(activeIdRef.current);
+    }
+  }
+  handleEventRef.current = handleEvent;
+
+  function appendReasoning(delta: string, messageID?: string) {
+    setMessages((current) => {
+      const next = [...current];
+      const last = next[next.length - 1];
+      if (last?.role === "assistant" && (!messageID || last.id === messageID || last.id.startsWith("stream_"))) {
+        next[next.length - 1] = { ...last, parts: mergeReasoningPart(last.parts, delta) };
+      } else {
+        next.push({
+          id: messageID || `stream_${Date.now()}`,
+          role: "assistant",
+          text: "",
+          createdAt: Date.now(),
+          parts: [{ type: "reasoning", text: delta }],
+        });
+      }
+      liveMessages.current = next;
+      return next;
+    });
   }
 
   function appendAssistant(delta: string, messageID?: string) {
@@ -240,8 +332,12 @@ export default function App() {
 
   async function selectSession(id: string) {
     setActiveId(id);
+    activeIdRef.current = id;
     setSheet(null);
     setPermission(null);
+    setThinkingSince(null);
+    const session = sessions.find((item) => item.id === id);
+    if (session?.model) setPreferredModel(session.model);
     if (mode === "demo") {
       setMessages(demo.getMessages(id));
       return;
@@ -249,29 +345,67 @@ export default function App() {
     await loadLiveMessages(id);
   }
 
+  async function defaultDirectory() {
+    if (mode === "demo") return "/home/spark/src/spark-remote";
+    const listing = await api.folders(settings).catch(() => null);
+    return listing?.path || "/home/spark/src/spark-remote";
+  }
+
+  async function ensureSession(): Promise<SessionInfo> {
+    if (active) return active;
+    const directory = await defaultDirectory();
+    if (mode === "demo") {
+      const session = demo.createSession({
+        directory,
+        mode: agentMode,
+        model: selectedModel,
+      });
+      setSessions(demo.listSessions());
+      setActiveId(session.id);
+      activeIdRef.current = session.id;
+      setMessages([]);
+      return session;
+    }
+    const created = await api.createSession(settings, {
+      directory,
+      mode: agentMode,
+      model: selectedModel ? { id: selectedModel.id, providerID: selectedModel.providerID } : undefined,
+    });
+    setSessions((current) => [created.session, ...current]);
+    setActiveId(created.session.id);
+    activeIdRef.current = created.session.id;
+    setMessages([]);
+    return created.session;
+  }
+
   async function send(event?: FormEvent) {
     event?.preventDefault();
     const text = draft.trim();
-    if (!text || !active) return;
+    if (!text || sending) return;
+    setSending(true);
     setDraft("");
     setError("");
-    if (mode === "demo") {
-      setMessages(demo.getMessages(active.id));
-      await demo.runTurn(active.id, text, agentMode, (bridgeEvent) => {
-        handleEvent(bridgeEvent);
-        setMessages([...demo.getMessages(active.id)]);
-        setSessions(demo.listSessions());
-      });
-      setMessages([...demo.getMessages(active.id)]);
-      setSessions(demo.listSessions());
-      return;
-    }
-    setMessages((current) => [
-      ...current,
-      { id: `local_${Date.now()}`, role: "user", text, createdAt: Date.now() },
-    ]);
+    setThinkingSince(Date.now());
+    setNow(Date.now());
     try {
-      await api.prompt(settings, active.id, {
+      const session = await ensureSession();
+      if (mode === "demo") {
+        setMessages(demo.getMessages(session.id));
+        await demo.runTurn(session.id, text, agentMode, (bridgeEvent) => {
+          handleEvent(bridgeEvent);
+          setMessages([...demo.getMessages(session.id)]);
+          setSessions(demo.listSessions());
+        });
+        setMessages([...demo.getMessages(session.id)]);
+        setSessions(demo.listSessions());
+        setThinkingSince(null);
+        return;
+      }
+      setMessages((current) => [
+        ...current,
+        { id: `local_${Date.now()}`, role: "user", text, createdAt: Date.now() },
+      ]);
+      await api.prompt(settings, session.id, {
         text,
         mode: agentMode,
         model: selectedModel
@@ -279,7 +413,16 @@ export default function App() {
           : undefined,
       });
     } catch (err) {
-      setError(err instanceof ApiError ? `${err.message}${err.hint ? `\n${err.hint}` : ""}` : "Could not send prompt.");
+      setThinkingSince(null);
+      const message =
+        err instanceof ApiError ? `${err.message}${err.hint ? `\n${err.hint}` : ""}` : "Could not send prompt.";
+      setError(message);
+      setMessages((current) => [
+        ...current,
+        { id: `err_${Date.now()}`, role: "system", text: message, createdAt: Date.now() },
+      ]);
+    } finally {
+      setSending(false);
     }
   }
 
@@ -303,10 +446,12 @@ export default function App() {
 
   async function changeModel(value: string) {
     const model = models.find((item) => `${item.providerID}/${item.id}` === value);
-    if (!model || !active) return;
+    if (!model) return;
     const ref = { id: model.id, providerID: model.providerID };
+    setPreferredModel(ref);
+    if (!active) return;
     setSessions((current) => current.map((session) => (session.id === active.id ? { ...session, model: ref } : session)));
-    if (mode === "live") await api.setModel(settings, active.id, ref);
+    if (mode === "live") await api.setModel(settings, active.id, ref).catch((err) => setError(String(err.message ?? err)));
   }
 
   function toggleVoice() {
@@ -348,6 +493,7 @@ export default function App() {
       const session = demo.createSession({ directory, title: newTitle, mode: agentMode });
       setSessions(demo.listSessions());
       setActiveId(session.id);
+      activeIdRef.current = session.id;
       setMessages([]);
       setSheet(null);
       return;
@@ -360,6 +506,7 @@ export default function App() {
     });
     setSessions((current) => [created.session, ...current]);
     setActiveId(created.session.id);
+    activeIdRef.current = created.session.id;
     setMessages([]);
     setSheet(null);
   }
@@ -474,9 +621,10 @@ export default function App() {
           </span>
         </div>
         <span className="status">
-          <i className={`dot ${active?.status ?? "idle"}`} />
-          {statusLabel}
+          <i className={`dot ${thinkingSince ? "running" : active?.status ?? "idle"}`} />
+          {thinkingSince ? "Thinking" : statusLabel}
         </span>
+        <RamChip memory={health?.memory} onOpen={() => setSheet("settings")} />
         <button className="icon-btn" onClick={() => setSheet("settings")} aria-label="Open settings">
           ⚙
         </button>
@@ -522,11 +670,12 @@ export default function App() {
           ) : null}
           {error ? <div className="banner warn">{error}</div> : null}
           <div className="messages">
-            {messages.length === 0 ? (
+            {messages.length === 0 && !thinkingSince ? (
               <div className="empty">Ask the agent to inspect a folder, plan a change, or build it.</div>
             ) : (
               messages.map((message) => <MessageBubble key={message.id} message={message} />)
             )}
+            {thinkingSince ? <ThinkingBubble startedAt={thinkingSince} now={now} /> : null}
             {permission ? <ApprovalCard permission={permission} onDecide={decide} /> : null}
             <div ref={bottomRef} />
           </div>
@@ -572,7 +721,7 @@ export default function App() {
                   Stop
                 </button>
               ) : null}
-              <button className="primary" type="submit" disabled={!draft.trim()}>
+              <button className="primary" type="submit" disabled={!draft.trim() || sending}>
                 Send
               </button>
             </div>
@@ -767,7 +916,7 @@ function SessionList({
 function MessageBubble({ message }: { message: ChatMessage }) {
   return (
     <article className={`bubble ${message.role}`}>
-      {message.role === "user" ? (
+      {message.role === "user" || message.role === "system" ? (
         <div>{message.text}</div>
       ) : (
         <>
@@ -835,26 +984,102 @@ function ApprovalCard({
 }
 
 function HealthPanel({ health, mode }: { health: HealthReport | null; mode: ConnectionMode }) {
+  const memory = health?.memory;
+  const loaded = health?.ollama.loaded ?? [];
+  const tight = (memory?.usedPercent ?? 0) >= 85;
   return (
-    <div className="health-grid">
-      <div>
-        <span>Bridge</span>
-        <span>{health?.bridge.ok ? "online" : mode === "demo" ? "preview" : "offline"}</span>
+    <div className="health-stack">
+      <div className="health-grid">
+        <div>
+          <span>Bridge</span>
+          <span>{health?.bridge.ok ? "online" : mode === "demo" ? "preview" : "offline"}</span>
+        </div>
+        <div>
+          <span>OpenCode</span>
+          <span>{health?.opencode.reachable ? health.opencode.version || "reachable" : "offline"}</span>
+        </div>
+        <div>
+          <span>vLLM</span>
+          <span>{health?.vllm.reachable ? "reachable" : "offline"}</span>
+        </div>
+        <div>
+          <span>Ollama</span>
+          <span>{health?.ollama.reachable ? "reachable" : "offline"}</span>
+        </div>
       </div>
-      <div>
-        <span>OpenCode</span>
-        <span>{health?.opencode.reachable ? health.opencode.version || "reachable" : "offline"}</span>
+      {memory ? (
+        <div className="memory-card">
+          <div className="memory-card-head">
+            <strong>Unified memory</strong>
+            <span>
+              {formatGb(memory.usedBytes)} / {formatGb(memory.totalBytes)} GB · {Math.round(memory.usedPercent)}%
+            </span>
+          </div>
+          <div className="memory-bar" aria-hidden="true">
+            <i className={memoryTone(memory.usedPercent)} style={{ width: `${Math.min(100, memory.usedPercent)}%` }} />
+          </div>
+        </div>
+      ) : null}
+      <div className="loaded-models">
+        <strong>Loaded in memory (Ollama)</strong>
+        {loaded.length === 0 ? (
+          <div className="muted">No Ollama models are currently loaded.</div>
+        ) : (
+          loaded.map((model) => (
+            <div key={model.name} className="loaded-model">
+              <span>{model.name}</span>
+              <span>{formatGb(model.sizeBytes)} GB</span>
+            </div>
+          ))
+        )}
       </div>
-      <div>
-        <span>vLLM</span>
-        <span>{health?.vllm.reachable ? "reachable" : "offline"}</span>
-      </div>
-      <div>
-        <span>Ollama</span>
-        <span>{health?.ollama.reachable ? "reachable" : "offline"}</span>
-      </div>
+      {tight ? (
+        <p className="memory-warn">
+          Unified memory is tight ({Math.round(memory?.usedPercent ?? 0)}%). Other loaded models may slow or block
+          responses until they unload.
+        </p>
+      ) : null}
     </div>
   );
+}
+
+function RamChip({ memory, onOpen }: { memory?: MemoryStats; onOpen: () => void }) {
+  if (!memory) return null;
+  return (
+    <button
+      type="button"
+      className={`ram-chip ${memoryTone(memory.usedPercent)}`}
+      onClick={onOpen}
+      aria-label="Open memory health"
+    >
+      RAM {formatGb(memory.usedBytes)}/{formatGb(memory.totalBytes)} GB
+    </button>
+  );
+}
+
+function ThinkingBubble({ startedAt, now }: { startedAt: number; now: number }) {
+  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+  return (
+    <article className="bubble assistant thinking" aria-live="polite">
+      <span className="thinking-dots" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </span>
+      Thinking… {seconds}s
+    </article>
+  );
+}
+
+function memoryTone(usedPercent: number) {
+  if (usedPercent >= 90) return "danger";
+  if (usedPercent >= 80) return "warn";
+  return "ok";
+}
+
+function formatGb(bytes: number) {
+  const gb = bytes / 1024 ** 3;
+  return gb >= 10 ? String(Math.round(gb)) : gb.toFixed(1);
 }
 
 function mergeTextPart(parts: ChatPart[] | undefined, delta: string): ChatPart[] {
@@ -862,6 +1087,14 @@ function mergeTextPart(parts: ChatPart[] | undefined, delta: string): ChatPart[]
   const last = next[next.length - 1];
   if (last?.type === "text") next[next.length - 1] = { type: "text", text: (last.text ?? "") + delta };
   else next.push({ type: "text", text: delta });
+  return next;
+}
+
+function mergeReasoningPart(parts: ChatPart[] | undefined, delta: string): ChatPart[] {
+  const next = [...(parts ?? [])];
+  const last = next[next.length - 1];
+  if (last?.type === "reasoning") next[next.length - 1] = { type: "reasoning", text: (last.text ?? "") + delta };
+  else next.push({ type: "reasoning", text: delta });
   return next;
 }
 

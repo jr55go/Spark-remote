@@ -81,7 +81,7 @@ export type BridgeEvent =
   | { type: "session.status"; sessionID: string; status: SessionStatus }
   | { type: "text.delta"; sessionID: string; messageID?: string; delta: string }
   | { type: "text.ended"; sessionID: string; messageID?: string; text?: string }
-  | { type: "reasoning.delta"; sessionID: string; delta: string }
+  | { type: "reasoning.delta"; sessionID: string; messageID?: string; delta: string }
   | { type: "tool"; sessionID: string; tool: ToolActivity }
   | { type: "permission.asked"; sessionID: string; permission: PermissionCard }
   | { type: "permission.replied"; sessionID: string; requestID: string; decision?: string }
@@ -109,14 +109,30 @@ export interface HealthReport {
     error?: string;
     hint?: string;
   };
+  memory: MemoryStats;
   vllm: RuntimeHealth;
   ollama: RuntimeHealth;
+}
+
+export interface MemoryStats {
+  totalBytes: number;
+  usedBytes: number;
+  availableBytes: number;
+  usedPercent: number;
+}
+
+export interface LoadedOllamaModel {
+  name: string;
+  sizeBytes: number;
+  sizeVramBytes?: number;
+  expiresAt?: string;
 }
 
 export interface RuntimeHealth {
   reachable: boolean;
   url: string;
   models?: string[];
+  loaded?: LoadedOllamaModel[];
   error?: string;
 }
 

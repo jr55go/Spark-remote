@@ -220,6 +220,7 @@ export function createApp(deps: AppDeps) {
       }
       const payload = await client.request("POST", `/api/session/${sessionID}/prompt`, {
         body: { text },
+        timeoutMs: 60000,
       });
       hub.broadcast({ type: "session.status", sessionID: req.params.id, status: "running" });
       res.json({ ok: true, inbox: unwrapData(payload) });

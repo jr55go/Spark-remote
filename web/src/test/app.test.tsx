@@ -24,9 +24,23 @@ describe("Spark Remote UI", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText(/Demo Mode is interactive/);
+    expect(screen.getByLabelText("Open memory health")).toHaveTextContent(/RAM \d+\/128 GB/);
     await user.click(screen.getByLabelText("Open settings"));
     expect(screen.getByText("Bridge URL")).toBeInTheDocument();
     expect(screen.getAllByText("OpenCode").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Unified memory").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Loaded in memory (Ollama)").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("llama3.1:70b").length).toBeGreaterThan(0);
+  });
+
+  it("shows a thinking timer as soon as a prompt is sent", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByPlaceholderText("Message the agent");
+    await user.type(screen.getByPlaceholderText("Message the agent"), "hi");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText(/Thinking… \d+s/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/Thinking… \d+s/)).not.toBeInTheDocument(), { timeout: 8000 });
   });
 
   it("lists demo skills and inserts a mention into chat", async () => {
@@ -73,4 +87,149 @@ describe("Spark Remote UI", () => {
     await user.click(screen.getByText("Approve"));
     await waitFor(() => expect(screen.getAllByText("Completed").length).toBeGreaterThan(0), { timeout: 8000 });
   });
+
+  it("lets the model change before a session exists and auto-creates on send", async () => {
+    const user = userEvent.setup();
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        calls.push({ url, method, body });
+        if (url.endsWith("/api/health")) {
+          return jsonResponse({
+            ok: true,
+            bridge: { ok: true, version: "1.0.0", host: "127.0.0.1", port: 8787, authRequired: false },
+            opencode: { reachable: true, url: "http://127.0.0.1:4096", version: "2.6.7" },
+            memory: { totalBytes: 128 * 1024 ** 3, usedBytes: 118 * 1024 ** 3, availableBytes: 10 * 1024 ** 3, usedPercent: 92.2 },
+            vllm: { reachable: false, url: "http://127.0.0.1:8000" },
+            ollama: {
+              reachable: true,
+              url: "http://127.0.0.1:11434",
+              models: ["qwen3-coder", "nemotron-70b"],
+              loaded: [{ name: "llama3.1:70b", sizeBytes: 48 * 1024 ** 3 }],
+            },
+          });
+        }
+        if (url.endsWith("/api/sessions") && method === "GET") return jsonResponse({ sessions: [] });
+        if (url.endsWith("/api/models")) {
+          return jsonResponse({
+            models: [
+              { id: "qwen3-coder", modelID: "qwen3-coder", providerID: "ollama", name: "Qwen3 Coder" },
+              { id: "nemotron-70b", modelID: "nemotron-70b", providerID: "vllm", name: "Nemotron 70B" },
+            ],
+          });
+        }
+        if (url.includes("/api/skills")) return jsonResponse({ skills: [], catalogs: [], sources: [] });
+        if (url.includes("/api/automations")) return jsonResponse({ automations: [], via: "rest" });
+        if (url.includes("/api/folders")) {
+          return jsonResponse({ path: "/home/spark/src/spark-remote", parent: "/home/spark/src", entries: [] });
+        }
+        if (url.endsWith("/api/sessions") && method === "POST") {
+          return jsonResponse(
+            {
+              session: {
+                id: "ses_new",
+                title: "spark-remote",
+                directory: body.directory,
+                status: "idle",
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+                model: body.model,
+              },
+            },
+            201,
+          );
+        }
+        if (url.includes("/prompt") && method === "POST") return jsonResponse({ ok: true });
+        if (url.includes("/messages")) return jsonResponse({ messages: [] });
+        if (url.includes("/permissions")) return jsonResponse({ permissions: [] });
+        throw new Error(`unexpected ${method} ${url}`);
+      }),
+    );
+
+    render(<App />);
+    expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Open memory health")).toHaveClass("danger");
+    await user.selectOptions(screen.getByLabelText("Model"), "vllm/nemotron-70b");
+    await user.type(screen.getByPlaceholderText("Message the agent"), "hi");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText(/Thinking… \d+s/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(calls.some((call) => call.method === "POST" && call.url.endsWith("/api/sessions"))).toBe(true);
+      expect(calls.some((call) => call.method === "POST" && call.url.includes("/api/sessions/ses_new/prompt"))).toBe(true);
+    });
+    const created = calls.find((call) => call.method === "POST" && call.url.endsWith("/api/sessions"));
+    expect(created?.body).toMatchObject({
+      directory: "/home/spark/src/spark-remote",
+      model: { id: "nemotron-70b", providerID: "vllm" },
+    });
+    const prompt = calls.find((call) => call.url.includes("/prompt"));
+    expect(prompt?.body).toMatchObject({ text: "hi", model: { id: "nemotron-70b", providerID: "vllm" } });
+  });
+
+  it("surfaces a prompt error in the banner and chat", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.endsWith("/api/health")) {
+          return jsonResponse({
+            ok: true,
+            bridge: { ok: true, version: "1.0.0", host: "127.0.0.1", port: 8787, authRequired: false },
+            opencode: { reachable: true, url: "http://127.0.0.1:4096", version: "2.6.7" },
+            memory: { totalBytes: 128 * 1024 ** 3, usedBytes: 40 * 1024 ** 3, availableBytes: 88 * 1024 ** 3, usedPercent: 31.3 },
+            vllm: { reachable: false, url: "http://127.0.0.1:8000" },
+            ollama: { reachable: true, url: "http://127.0.0.1:11434", models: ["qwen3-coder"], loaded: [] },
+          });
+        }
+        if (url.endsWith("/api/sessions") && method === "GET") {
+          return jsonResponse({
+            sessions: [
+              {
+                id: "ses_live",
+                title: "spark-remote",
+                directory: "/home/spark/src/spark-remote",
+                status: "idle",
+                createdAt: 1,
+                updatedAt: 1,
+                model: { id: "qwen3-coder", providerID: "ollama" },
+              },
+            ],
+          });
+        }
+        if (url.endsWith("/api/models")) {
+          return jsonResponse({
+            models: [{ id: "qwen3-coder", modelID: "qwen3-coder", providerID: "ollama", name: "Qwen3 Coder" }],
+          });
+        }
+        if (url.includes("/api/skills")) return jsonResponse({ skills: [], catalogs: [], sources: [] });
+        if (url.includes("/api/automations")) return jsonResponse({ automations: [], via: "rest" });
+        if (url.includes("/messages")) return jsonResponse({ messages: [] });
+        if (url.includes("/permissions")) return jsonResponse({ permissions: [] });
+        if (url.includes("/prompt")) {
+          return jsonResponse({ error: "opencode", message: "OpenCode request timed out." }, 503);
+        }
+        throw new Error(`unexpected ${method} ${url}`);
+      }),
+    );
+
+    render(<App />);
+    expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText("Message the agent"), "hi");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findAllByText(/OpenCode request timed out/)).toHaveLength(2);
+    expect(screen.queryByText(/Thinking…/)).not.toBeInTheDocument();
+  });
 });
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}

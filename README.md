@@ -75,7 +75,7 @@ Health check:
 curl -s http://127.0.0.1:8787/api/health
 ```
 
-The payload reports bridge status, OpenCode reachability/version, and vLLM/Ollama reachability.
+The payload reports bridge status, OpenCode reachability/version, vLLM/Ollama reachability, unified memory from `/proc/meminfo`, and Ollama models currently loaded in memory (`/api/ps`).
 
 If OpenCode is down, API routes return HTTP 503 with a hint to start `opencode serve`.
 

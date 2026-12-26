@@ -235,14 +235,30 @@ export function normalizeOpenCodeEvent(raw: unknown): BridgeEvent[] {
   if (type === "server.connected") return [{ type: "connected" }];
   if (!type) return [];
 
+  if (type === "session.text.started") {
+    return sessionID ? [{ type: "session.status", sessionID, status: "running" }] : [];
+  }
   if (type === "session.text.delta") {
     return [{ type: "text.delta", sessionID, messageID: stringOrUndef(data.assistantMessageID), delta: String(data.delta ?? "") }];
   }
   if (type === "session.text.ended") {
     return [{ type: "text.ended", sessionID, messageID: stringOrUndef(data.assistantMessageID), text: stringOrUndef(data.text) }];
   }
+  if (type === "session.reasoning.started") {
+    return sessionID ? [{ type: "session.status", sessionID, status: "running" }] : [];
+  }
   if (type === "session.reasoning.delta") {
-    return [{ type: "reasoning.delta", sessionID, delta: String(data.delta ?? "") }];
+    return [
+      {
+        type: "reasoning.delta",
+        sessionID,
+        messageID: stringOrUndef(data.assistantMessageID),
+        delta: String(data.delta ?? ""),
+      },
+    ];
+  }
+  if (type === "session.reasoning.ended") {
+    return [];
   }
   if (type === "session.tool.called" || type === "session.tool.input.started") {
     const tool = toolFromUnknown({
@@ -304,9 +320,11 @@ export function normalizeOpenCodeEvent(raw: unknown): BridgeEvent[] {
     ];
   }
   if (type === "session.execution.failed") {
+    const error = errorText(data.error ?? data.message) ?? "OpenCode execution failed.";
     return [
-      { type: "execution", sessionID, state: "failed", error: stringOrUndef(data.error ?? data.message) },
+      { type: "execution", sessionID, state: "failed", error },
       { type: "session.status", sessionID, status: "failed" },
+      { type: "error", sessionID, message: error },
     ];
   }
   if (type === "session.execution.interrupted") {
@@ -315,11 +333,34 @@ export function normalizeOpenCodeEvent(raw: unknown): BridgeEvent[] {
       { type: "session.status", sessionID, status: "idle" },
     ];
   }
+  if (type === "session.step.failed" || type === "session.compaction.failed" || type === "session.error") {
+    const error = errorText(data.error ?? data.message) ?? `OpenCode reported ${type}.`;
+    return [{ type: "error", sessionID: sessionID || undefined, message: error }];
+  }
+  if (type === "session.retry.scheduled") {
+    const attempt = typeof data.attempt === "number" ? data.attempt : undefined;
+    const detail = errorText(data.message ?? data.error) ?? "The model request is being retried.";
+    const message = attempt ? `OpenCode retry ${attempt}: ${detail}` : `OpenCode retry: ${detail}`;
+    return [
+      { type: "error", sessionID: sessionID || undefined, message },
+      ...(sessionID ? [{ type: "session.status" as const, sessionID, status: "running" as const }] : []),
+    ];
+  }
   if (type === "session.status") {
     const status = asRecord(data.status);
     const kind = String(status.type ?? data.status ?? "");
     if (kind === "busy" || kind === "running") {
       return [{ type: "session.status", sessionID, status: "running" }];
+    }
+    if (kind === "idle") {
+      return [{ type: "session.status", sessionID, status: "idle" }];
+    }
+    if (kind === "retry") {
+      const detail = errorText(status.message ?? data.message) ?? "The model request is being retried.";
+      return [
+        { type: "error", sessionID: sessionID || undefined, message: `OpenCode retry: ${detail}` },
+        { type: "session.status", sessionID, status: "running" },
+      ];
     }
   }
   return [];
@@ -347,6 +388,15 @@ export function parseSseChunk(buffer: string): { events: unknown[]; rest: string
 
 function stringOrUndef(value: unknown): string | undefined {
   return typeof value === "string" && value ? value : undefined;
+}
+
+function errorText(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (value && typeof value === "object") {
+    const record = asRecord(value);
+    return stringOrUndef(record.message) ?? stringOrUndef(record.name) ?? stringOrUndef(record.error);
+  }
+  return undefined;
 }
 
 function cryptoRandom(): string {
