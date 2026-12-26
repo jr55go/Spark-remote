@@ -23,6 +23,7 @@ export async function startMockOpenCode(options: { automations?: boolean; hangPr
   const automations = new Map<string, Record<string, unknown>>();
   const commands: string[] = [];
   const prompts: string[] = [];
+  const promptBodies: Array<Record<string, unknown>> = [];
   const modelUpdates: Array<Record<string, unknown>> = [];
   const calls: Array<{ method: string; path: string }> = [];
   const interrupts: string[] = [];
@@ -182,14 +183,15 @@ export async function startMockOpenCode(options: { automations?: boolean; hangPr
     if (req.method === "POST" && url.pathname === "/api/session/ses_test/prompt") {
       const body = await readBody(req);
       prompts.push(String(body.text ?? ""));
+      promptBodies.push(body);
       running = true;
-      if (options.hangPrompt) {
+      if (options.hangPrompt && prompts.length === 1) {
         await new Promise<void>((resolve) => {
           const done = () => resolve();
           hangWaiters.push(done);
           req.on("close", done);
         });
-        if (req.destroyed || res.writableEnded) return;
+        if (res.writableEnded || res.destroyed) return;
       }
       json(res, 200, { data: { id: "inb_1", text: body.text ?? "hello" } });
       return;
@@ -313,9 +315,11 @@ export async function startMockOpenCode(options: { automations?: boolean; hangPr
     url,
     commands,
     prompts,
+    promptBodies,
     modelUpdates,
     calls,
     interrupts,
+    isRunning: () => running,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.closeAllConnections?.();

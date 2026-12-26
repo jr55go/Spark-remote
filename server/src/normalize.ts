@@ -335,6 +335,7 @@ export function normalizeOpenCodeEvent(raw: unknown): BridgeEvent[] {
   }
   if (type === "session.step.failed" || type === "session.compaction.failed" || type === "session.error") {
     const error = errorText(data.error ?? data.message) ?? `OpenCode reported ${type}.`;
+    if (isInterruptedStepError(data.error ?? data.message, error)) return [];
     return [{ type: "error", sessionID: sessionID || undefined, message: error }];
   }
   if (type === "session.retry.scheduled") {
@@ -397,6 +398,13 @@ function errorText(value: unknown): string | undefined {
     return stringOrUndef(record.message) ?? stringOrUndef(record.name) ?? stringOrUndef(record.error);
   }
   return undefined;
+}
+
+function isInterruptedStepError(raw: unknown, message: string): boolean {
+  if (/step interrupted|tool execution interrupted/i.test(message)) return true;
+  if (!raw || typeof raw !== "object") return false;
+  const record = asRecord(raw);
+  return String(record.type ?? "") === "aborted";
 }
 
 function cryptoRandom(): string {

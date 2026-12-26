@@ -47,6 +47,23 @@ describe("normalize", () => {
       { type: "error", sessionID: "ses_1", message: "model load failed" },
     ]);
 
+    expect(
+      normalizeOpenCodeEvent({
+        type: "session.step.failed",
+        data: { sessionID: "ses_1", error: { type: "aborted", message: "Step interrupted" } },
+      }),
+    ).toEqual([]);
+
+    expect(
+      normalizeOpenCodeEvent({
+        type: "session.execution.interrupted",
+        data: { sessionID: "ses_1" },
+      }),
+    ).toEqual([
+      { type: "execution", sessionID: "ses_1", state: "interrupted" },
+      { type: "session.status", sessionID: "ses_1", status: "idle" },
+    ]);
+
     const asked = normalizeOpenCodeEvent({
       type: "permission.asked",
       data: { id: "per_1", sessionID: "ses_1", action: "shell", resources: ["npm test"] },

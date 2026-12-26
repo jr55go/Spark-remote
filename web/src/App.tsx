@@ -82,6 +82,7 @@ export default function App() {
   const handleEventRef = useRef<(event: BridgeEvent) => void>(() => undefined);
   const steeringRef = useRef(false);
   const steerSawNewTurnRef = useRef(false);
+  const steerPromptAcceptedRef = useRef(false);
 
   const active = sessions.find((session) => session.id === activeId) ?? sessions[0];
   const selectedModelInfo = isAutoModel(preferredModel)
@@ -310,6 +311,9 @@ export default function App() {
 
   function handleEvent(event: BridgeEvent) {
     if (event.type === "error") {
+      if (isSteerInterruptNoise(event.message)) {
+        return;
+      }
       if (!/retry/i.test(event.message)) stopThinking();
       setError(event.message);
       return;
@@ -341,9 +345,6 @@ export default function App() {
         if (event.sessionID === activeIdRef.current) stopThinking();
         if (event.sessionID === activeIdRef.current) steeringRef.current = false;
       }
-      if (event.status === "running" && steeringRef.current && event.sessionID === activeIdRef.current) {
-        steerSawNewTurnRef.current = true;
-      }
       if (event.status === "failed" && event.sessionID === activeIdRef.current) {
         setError((current) => current || "The agent turn failed.");
       }
@@ -367,17 +368,17 @@ export default function App() {
     if ("sessionID" in event && event.sessionID && event.sessionID !== activeIdRef.current) return;
     if (event.type === "text.delta") {
       markSteerTurnStarted();
-      stopThinking();
+      settleThinkingAfterOutput();
       appendAssistant(event.delta, event.messageID);
     }
     if (event.type === "reasoning.delta") {
       markSteerTurnStarted();
-      stopThinking();
+      settleThinkingAfterOutput();
       appendReasoning(event.delta, event.messageID);
     }
     if (event.type === "tool") {
       markSteerTurnStarted();
-      stopThinking();
+      settleThinkingAfterOutput();
       upsertTool(event.tool);
     }
     if (event.type === "execution" && event.state === "started") {
@@ -389,9 +390,11 @@ export default function App() {
       setError(event.error || "OpenCode execution failed.");
     }
     if (event.type === "execution" && event.state !== "started") {
-      if (steeringRef.current && !steerSawNewTurnRef.current && event.state === "interrupted") {
+      if (steeringRef.current && !steerSawNewTurnRef.current) {
         return;
       }
+      steeringRef.current = false;
+      steerPromptAcceptedRef.current = false;
       stopThinking();
       if (mode === "live" && activeIdRef.current) void loadLiveMessages(activeIdRef.current);
     }
@@ -404,8 +407,13 @@ export default function App() {
   }
 
   function markSteerTurnStarted() {
-    if (!steeringRef.current) return;
+    if (!steeringRef.current || !steerPromptAcceptedRef.current) return;
     steerSawNewTurnRef.current = true;
+  }
+
+  function settleThinkingAfterOutput() {
+    if (steeringRef.current && !steerSawNewTurnRef.current) return;
+    stopThinking();
   }
   handleEventRef.current = handleEvent;
 
@@ -535,8 +543,10 @@ export default function App() {
     setSending(true);
     setDraft("");
     setError("");
-    lastRouteRef.current = null;
-    setLastRoute(null);
+    if (!steer) {
+      lastRouteRef.current = null;
+      setLastRoute(null);
+    }
     setThinkingSince(Date.now());
     setSlowFirstToken(false);
     stickToBottomRef.current = true;
@@ -544,6 +554,7 @@ export default function App() {
     if (steer) {
       steeringRef.current = true;
       steerSawNewTurnRef.current = false;
+      steerPromptAcceptedRef.current = false;
       if (active) {
         setSessions((current) =>
           current.map((session) => (session.id === active.id ? { ...session, status: "running" } : session)),
@@ -554,6 +565,7 @@ export default function App() {
       const session = await ensureSession();
       if (mode === "demo") {
         setMessages(demo.getMessages(session.id));
+        if (steer) steerPromptAcceptedRef.current = true;
         void demo
           .runTurn(
             session.id,
@@ -591,12 +603,26 @@ export default function App() {
           : undefined,
       });
       if (result.aborted) {
+        if (steer && steeringRef.current) {
+          setThinkingSince((current) => current ?? Date.now());
+          setSessions((current) =>
+            current.map((item) => (item.id === session.id ? { ...item, status: "running" } : item)),
+          );
+          return;
+        }
         stopThinking();
         setSessions((current) =>
           current.map((item) => (item.id === session.id ? { ...item, status: "idle" } : item)),
         );
         return;
       }
+      if (steer) {
+        steerPromptAcceptedRef.current = true;
+        setSessions((current) =>
+          current.map((item) => (item.id === session.id ? { ...item, status: "running" } : item)),
+        );
+      }
+      setThinkingSince((current) => current ?? Date.now());
       if (result.routed) {
         const routed = result.routed as RoutedModel;
         lastRouteRef.current = routed;
@@ -605,6 +631,7 @@ export default function App() {
       }
     } catch (err) {
       steeringRef.current = false;
+      steerPromptAcceptedRef.current = false;
       stopThinking();
       const message =
         err instanceof ApiError ? `${err.message}${err.hint ? `\n${err.hint}` : ""}` : "Could not send prompt.";
@@ -623,6 +650,7 @@ export default function App() {
     const sessionId = active?.id ?? activeId;
     setStopping(true);
     steeringRef.current = false;
+    steerPromptAcceptedRef.current = false;
     stopThinking();
     setPermission(null);
     try {
@@ -955,7 +983,9 @@ export default function App() {
                 />
               ))
             )}
-            {lastRoute && thinkingSince ? <RoutePill routed={lastRoute} /> : null}
+            {lastRoute && thinkingSince && lastAssistantRoute(messages)?.id !== lastRoute.id ? (
+              <RoutePill routed={lastRoute} />
+            ) : null}
             {thinkingSince ? <ThinkingBubble startedAt={thinkingSince} /> : null}
             {permission ? <ApprovalCard permission={permission} onDecide={decide} /> : null}
           </div>
@@ -1033,11 +1063,11 @@ export default function App() {
                 className="primary"
                 type="submit"
                 disabled={!draft.trim() || sending}
-                title={turnRunning ? "Interrupts current step & steers" : undefined}
+                title={turnRunning ? "Adds guidance to the active run" : undefined}
               >
                 {turnRunning ? "Steer" : "Send"}
               </button>
-              {turnRunning ? <span className="muted steer-hint">Interrupts current step & steers</span> : null}
+              {turnRunning ? <span className="muted steer-hint">Adds guidance to the active run</span> : null}
             </div>
           </form>
         </section>
@@ -1237,6 +1267,13 @@ function SessionList({
       ))}
     </>
   );
+}
+
+function lastAssistantRoute(messages: ChatMessage[]): RoutedModel | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === "assistant") return messages[index]?.routed;
+  }
+  return undefined;
 }
 
 function RoutePill({ routed }: { routed: RoutedModel }) {
@@ -1507,6 +1544,10 @@ function mergeReasoningPart(parts: ChatPart[] | undefined, delta: string): ChatP
   if (last?.type === "reasoning") next[next.length - 1] = { type: "reasoning", text: (last.text ?? "") + delta };
   else next.push({ type: "reasoning", text: delta });
   return next;
+}
+
+function isSteerInterruptNoise(message: string) {
+  return /step interrupted|tool execution interrupted/i.test(message);
 }
 
 function statusText(status: SessionStatus) {

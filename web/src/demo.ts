@@ -440,8 +440,16 @@ export class DemoEngine {
       session.status = "running";
     }
     const auto = isAutoModel(selectedModel ?? session.model);
+    const previousRoute = [...(this.messages.get(sessionID) ?? [])]
+      .reverse()
+      .find((message) => message.routed)?.routed;
     const routed: RoutedModel | undefined = auto
-      ? chooseDemoAutoModel(text, mode, this.models, this.health())
+      ? options.interrupt && previousRoute
+        ? {
+            ...previousRoute,
+            reason: `Keeping the already-loaded session model ${previousRoute.id} for course correction so unified RAM stays unchanged.`,
+          }
+        : chooseDemoAutoModel(text, mode, this.models, this.health())
       : undefined;
     if (routed) {
       emit({

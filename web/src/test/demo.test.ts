@@ -50,6 +50,9 @@ describe("demo engine", () => {
     const texts = engine.getMessages("demo_spark").map((message) => message.text);
     expect(texts).toContain("Stop editing and just explain the plan");
     expect(engine.listSessions()[0]?.status).toBe("completed");
+    const routed = events.filter((event): event is Extract<BridgeEvent, { type: "model.routed" }> => event.type === "model.routed");
+    expect(routed.length).toBeGreaterThan(1);
+    expect(routed.at(-1)?.id).toBe(routed[0]?.id);
   });
 
   it("skips write tools in plan mode", async () => {

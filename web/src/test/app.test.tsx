@@ -395,6 +395,75 @@ describe("Spark Remote UI", () => {
     expect(screen.getByText("actually write tests instead")).toBeInTheDocument();
   });
 
+  it("keeps thinking and the chosen model visible when Steer sees interrupt and idle events", async () => {
+    const user = userEvent.setup();
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    stubLiveBridge({ messages: [], calls });
+
+    render(<App />);
+    expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText("Message the agent"), "start working");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(calls.some((call) => call.method === "POST" && call.url.includes("/prompt"))).toBe(true);
+    });
+    expect(await screen.findByText(/Thinking… \d+s/)).toBeInTheDocument();
+    expect(screen.getByText(/Auto → qwen3-coder · coding/)).toBeInTheDocument();
+
+    await act(async () => {
+      FakeEventSource.instances.at(-1)?.emit({
+        type: "session.status",
+        sessionID: "ses_live",
+        status: "running",
+      });
+    });
+
+    await user.type(screen.getByPlaceholderText("Course-correct or add instructions..."), "actually write tests instead");
+    await user.click(screen.getByRole("button", { name: "Steer" }));
+    await waitFor(() => {
+      const steer = calls.filter((call) => call.method === "POST" && call.url.includes("/prompt")).at(-1);
+      expect(steer?.body).toMatchObject({ text: "actually write tests instead", interrupt: true });
+    });
+
+    await act(async () => {
+      const source = FakeEventSource.instances.at(-1);
+      source?.emit({ type: "error", sessionID: "ses_live", message: "Step interrupted" });
+      source?.emit({ type: "execution", sessionID: "ses_live", state: "interrupted" });
+      source?.emit({ type: "session.status", sessionID: "ses_live", status: "idle" });
+      source?.emit({ type: "execution", sessionID: "ses_live", state: "succeeded" });
+      source?.emit({ type: "session.status", sessionID: "ses_live", status: "completed" });
+    });
+
+    expect(screen.getByText(/Thinking… \d+s/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Auto → qwen3-coder · coding/)).toHaveLength(1);
+    expect(screen.getAllByText("Running").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Step interrupted")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Steer" })).toBeInTheDocument();
+    expect(calls.some((call) => call.method === "POST" && call.url.includes("/abort"))).toBe(false);
+
+    await act(async () => {
+      FakeEventSource.instances.at(-1)?.emit({
+        type: "text.delta",
+        sessionID: "ses_live",
+        messageID: "msg_steer",
+        delta: "Writing the tests now.",
+      });
+    });
+    expect(await screen.findByText("Writing the tests now.")).toBeInTheDocument();
+
+    await act(async () => {
+      const source = FakeEventSource.instances.at(-1);
+      source?.emit({ type: "execution", sessionID: "ses_live", state: "succeeded" });
+      source?.emit({ type: "session.status", sessionID: "ses_live", status: "completed" });
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/Thinking…/)).not.toBeInTheDocument();
+      expect(screen.getAllByText("Completed").length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+  });
+
   it("clears Running state when Stop is clicked even if SSE stays quiet", async () => {
     const user = userEvent.setup();
     const calls: Array<{ url: string; method: string; body?: unknown }> = [];
@@ -614,7 +683,17 @@ function stubLiveBridge(options: { messages: unknown[]; calls?: Array<{ url: str
       if (url.includes("/api/automations")) return jsonResponse({ automations: [], via: "rest" });
       if (url.includes("/messages")) return jsonResponse({ messages: options.messages });
       if (url.includes("/permissions")) return jsonResponse({ permissions: [] });
-      if (url.includes("/prompt") && method === "POST") return jsonResponse({ ok: true });
+      if (url.includes("/prompt") && method === "POST") {
+        return jsonResponse({
+          ok: true,
+          routed: {
+            providerID: "ollama",
+            id: "qwen3-coder",
+            category: "coding",
+            reason: "Keeping the already-loaded session model qwen3-coder for course correction so unified RAM stays unchanged.",
+          },
+        });
+      }
       if ((url.includes("/abort") || url.includes("/interrupt")) && method === "POST") {
         return jsonResponse({ ok: true, aborted: true });
       }
