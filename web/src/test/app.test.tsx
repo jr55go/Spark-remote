@@ -704,9 +704,33 @@ describe("Spark Remote UI", () => {
     render(<App />);
     expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
     expect(await screen.findByText("report.pdf")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
     const copyButtons = screen.getAllByRole("button", { name: "Copy" });
     await user.click(copyButtons[copyButtons.length - 1]!);
     await waitFor(() => expect(writeText).toHaveBeenCalled());
+  });
+
+  it("opens a Terminal tab that runs commands without sending a chat prompt", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText(/Demo Mode is interactive/);
+    await user.click(screen.getByRole("button", { name: "Terminal" }));
+    expect(await screen.findByLabelText("Terminal command")).toBeInTheDocument();
+    expect(screen.getByText(/Demo Terminal is local/)).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Terminal command"), "pwd");
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    expect(await screen.findByText(/\[exit 0\]/)).toBeInTheDocument();
+    expect(document.querySelector(".terminal-output")?.textContent).toMatch(/\/home\/spark\/src\/spark-remote/);
+    expect(screen.queryByPlaceholderText("Message the agent")).not.toBeInTheDocument();
+  });
+
+  it("lists demo workspace files with a Download button", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText(/Demo Mode is interactive/);
+    await user.click(screen.getByLabelText("Open files"));
+    expect(await screen.findByText("demo-report.txt")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Download" }).length).toBeGreaterThan(0);
   });
 });
 
@@ -757,6 +781,21 @@ function stubLiveBridge(options: { messages: unknown[]; calls?: Array<{ url: str
       }
       if (url.includes("/api/skills")) return jsonResponse({ skills: [], catalogs: [], sources: [] });
       if (url.includes("/api/automations")) return jsonResponse({ automations: [], via: "rest" });
+      if (url.includes("/api/workspace/files")) {
+        return jsonResponse({
+          directory: "/home/spark/src/spark-remote",
+          files: [{ name: "report.pdf", path: "/tmp/opencode/report.pdf", size: 12, mtime: 1, kind: "file" }],
+        });
+      }
+      if (url.includes("/api/terminal") && method === "GET") {
+        return jsonResponse({ terminalId: "pwa", cwd: "/home/spark/src/spark-remote", running: false });
+      }
+      if (url.includes("/api/files")) {
+        return new Response("%PDF-demo", {
+          status: 200,
+          headers: { "content-type": "application/pdf", "content-disposition": "attachment; filename=\"report.pdf\"" },
+        });
+      }
       if (url.includes("/messages")) return jsonResponse({ messages: options.messages });
       if (url.includes("/permissions")) return jsonResponse({ permissions: [] });
       if (url.includes("/prompt") && method === "POST") {

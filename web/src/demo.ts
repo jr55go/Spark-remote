@@ -14,7 +14,9 @@ import type {
   RoutedModel,
   SessionInfo,
   SkillInfo,
+  TerminalChunk,
   ToolActivity,
+  WorkspaceFile,
 } from "./types";
 
 const STARTER_SKILLS: SkillInfo[] = [
@@ -182,6 +184,23 @@ export const DEMO_HEALTH: HealthReport = {
   },
 };
 
+function resolveDemoPath(cwd: string, requested: string): string {
+  if (requested === "~") return "/home/spark/src/spark-remote";
+  if (requested.startsWith("/")) return requested.replace(/\/+$/, "") || "/";
+  const parts = `${cwd}/${requested}`.split("/");
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") stack.pop();
+    else stack.push(part);
+  }
+  return `/${stack.join("/")}`;
+}
+
+function unquote(value: string): string {
+  return value.replace(/^['"]|['"]$/g, "");
+}
+
 function wait(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
     const timer = setTimeout(resolve, ms);
@@ -224,6 +243,12 @@ export class DemoEngine {
   automations = DEMO_AUTOMATIONS.map((item) => ({ ...item, trigger: { ...item.trigger }, action: { ...item.action } }));
   private pending = new Map<string, (decision: "once" | "always" | "reject") => void>();
   private abort: AbortController | null = null;
+  private terminalAbort: AbortController | null = null;
+  private terminalCwd = "/home/spark/src/spark-remote";
+  private terminalFiles = new Map<string, string>([
+    ["/home/spark/src/spark-remote/README.md", "# Spark Remote\nDemo workspace file.\n"],
+    ["/tmp/opencode/demo-report.txt", "Demo Mode sample output.\n"],
+  ]);
   private turnSeq = 0;
   private syncedOnce = false;
 
@@ -256,6 +281,119 @@ export class DemoEngine {
       ],
     ]);
     this.resetLibrary();
+    this.terminalAbort?.abort();
+    this.terminalAbort = null;
+    this.terminalCwd = "/home/spark/src/spark-remote";
+    this.terminalFiles = new Map<string, string>([
+      ["/home/spark/src/spark-remote/README.md", "# Spark Remote\nDemo workspace file.\n"],
+      ["/tmp/opencode/demo-report.txt", "Demo Mode sample output.\n"],
+    ]);
+  }
+
+  terminalState() {
+    return { terminalId: "demo", cwd: this.terminalCwd, running: Boolean(this.terminalAbort) };
+  }
+
+  listWorkspaceFiles(): WorkspaceFile[] {
+    return [...this.terminalFiles.entries()]
+      .map(([filePath, content]) => ({
+        name: filePath.split("/").at(-1) ?? filePath,
+        path: filePath,
+        size: content.length,
+        mtime: Date.now(),
+        kind: /\.(png|jpe?g|webp|gif)$/i.test(filePath) ? ("image" as const) : ("file" as const),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  readDemoFile(filePath: string): string | undefined {
+    return this.terminalFiles.get(filePath);
+  }
+
+  cancelTerminal() {
+    this.terminalAbort?.abort();
+    this.terminalAbort = null;
+  }
+
+  async runTerminal(command: string, onChunk: (chunk: TerminalChunk) => void): Promise<void> {
+    const trimmed = command.trim();
+    if (!trimmed) throw new Error("command is required");
+    this.terminalAbort?.abort();
+    const abort = new AbortController();
+    this.terminalAbort = abort;
+    onChunk({ type: "started", id: "demo_run", cwd: this.terminalCwd });
+    try {
+      await wait(40, abort.signal);
+      const result = this.executeDemoCommand(trimmed);
+      if (result.stdout) onChunk({ type: "stdout", data: result.stdout });
+      if (result.stderr) onChunk({ type: "stderr", data: result.stderr });
+      onChunk({ type: "exit", id: "demo_run", cwd: this.terminalCwd, code: result.code });
+    } catch (error) {
+      if (abort.signal.aborted) {
+        onChunk({ type: "stderr", data: "Command cancelled.\n" });
+        onChunk({ type: "exit", id: "demo_run", cwd: this.terminalCwd, code: 130, signal: "SIGTERM" });
+        return;
+      }
+      throw error;
+    } finally {
+      if (this.terminalAbort === abort) this.terminalAbort = null;
+    }
+  }
+
+  private executeDemoCommand(command: string): { stdout: string; stderr: string; code: number } {
+    if (command === "pwd") return { stdout: `${this.terminalCwd}\n`, stderr: "", code: 0 };
+    if (command === "help" || command === "spark-help") {
+      return {
+        stdout: "Demo terminal: pwd, ls, cd, echo, cat, touch, and simple redirects like echo hi > notes.txt\n",
+        stderr: "",
+        code: 0,
+      };
+    }
+    if (command === "ls" || command.startsWith("ls ")) {
+      const names = this.listWorkspaceFiles()
+        .filter((file) => file.path.startsWith(`${this.terminalCwd}/`) || file.path.startsWith("/tmp/opencode/"))
+        .map((file) => file.name);
+      return { stdout: `${names.join("\n")}${names.length ? "\n" : ""}`, stderr: "", code: 0 };
+    }
+    const cd = command.match(/^cd(?:\s+(.*))?$/);
+    if (cd) {
+      const target = (cd[1] ?? "~").trim() || "~";
+      const next = resolveDemoPath(this.terminalCwd, target);
+      if (!next.startsWith("/home/spark") && !next.startsWith("/tmp/opencode")) {
+        return { stdout: "", stderr: `cd: ${target}: outside the demo workspace\n`, code: 1 };
+      }
+      this.terminalCwd = next;
+      return { stdout: "", stderr: "", code: 0 };
+    }
+    const redirect = command.match(/^echo\s+(.+?)\s+>\s+(\S+)$/);
+    if (redirect) {
+      const filePath = resolveDemoPath(this.terminalCwd, redirect[2] ?? "notes.txt");
+      this.terminalFiles.set(filePath, `${unquote(redirect[1] ?? "")}\n`);
+      return { stdout: "", stderr: "", code: 0 };
+    }
+    const touch = command.match(/^touch\s+(\S+)$/);
+    if (touch) {
+      const filePath = resolveDemoPath(this.terminalCwd, touch[1] ?? "untitled.txt");
+      if (!this.terminalFiles.has(filePath)) this.terminalFiles.set(filePath, "");
+      return { stdout: "", stderr: "", code: 0 };
+    }
+    const cat = command.match(/^cat\s+(\S+)$/);
+    if (cat) {
+      const filePath = resolveDemoPath(this.terminalCwd, cat[1] ?? "");
+      const content = this.terminalFiles.get(filePath);
+      if (content === undefined) return { stdout: "", stderr: `cat: ${cat[1]}: No such file\n`, code: 1 };
+      return { stdout: content.endsWith("\n") ? content : `${content}\n`, stderr: "", code: 0 };
+    }
+    const echo = command.match(/^echo(?:\s+(.*))?$/);
+    if (echo) return { stdout: `${unquote(echo[1] ?? "")}\n`, stderr: "", code: 0 };
+    if (command === "uname" || command === "uname -a") {
+      return { stdout: "Linux spark-demo aarch64 Demo Mode\n", stderr: "", code: 0 };
+    }
+    return {
+      stdout: "",
+      stderr: `Demo Mode cannot run "${command}". Connect a live bridge to use a real Spark shell.\n`,
+      code: 127,
+    };
   }
 
   resetLibrary() {

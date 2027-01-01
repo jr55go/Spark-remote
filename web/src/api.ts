@@ -12,6 +12,9 @@ import type {
   SessionInfo,
   SettingsState,
   SkillInfo,
+  TerminalChunk,
+  TerminalState,
+  WorkspaceFile,
 } from "./types";
 
 export class ApiError extends Error {
@@ -181,12 +184,71 @@ export const api = {
     if (settings.token) url.searchParams.set("token", settings.token);
     return url.toString();
   },
-  fileUrl: (settings: SettingsState, absPath: string, download = false) => {
+  fileUrl: (settings: SettingsState, absPath: string, download = false, directory?: string) => {
     const url = new URL(`${apiBase(settings) || window.location.origin}/api/files`, window.location.origin);
     url.searchParams.set("path", absPath);
     if (download) url.searchParams.set("download", "1");
+    if (directory) url.searchParams.set("directory", directory);
     if (settings.token) url.searchParams.set("token", settings.token);
     return url.toString();
+  },
+  workspaceFiles: (settings: SettingsState, directory?: string, sessionID?: string) => {
+    const params = new URLSearchParams();
+    if (directory) params.set("directory", directory);
+    if (sessionID) params.set("sessionID", sessionID);
+    const query = params.toString();
+    return request<{ directory: string; files: WorkspaceFile[] }>(
+      settings,
+      `/api/workspace/files${query ? `?${query}` : ""}`,
+    );
+  },
+  terminalState: (settings: SettingsState, terminalId: string, directory?: string) => {
+    const params = new URLSearchParams({ terminalId });
+    if (directory) params.set("directory", directory);
+    return request<TerminalState>(settings, `/api/terminal?${params.toString()}`);
+  },
+  cancelTerminal: (settings: SettingsState, terminalId: string, runId?: string) =>
+    request<{ ok: true; cancelled: boolean }>(settings, "/api/terminal/cancel", {
+      method: "POST",
+      body: JSON.stringify({ terminalId, runId }),
+    }),
+  runTerminal: async (
+    settings: SettingsState,
+    body: { terminalId: string; command: string; cwd?: string; directory?: string },
+    onChunk: (chunk: TerminalChunk) => void,
+    signal?: AbortSignal,
+  ) => {
+    const response = await fetch(`${apiBase(settings)}/api/terminal/exec`, {
+      method: "POST",
+      headers: headers(settings, { "content-type": "application/json", accept: "application/x-ndjson" }),
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      const json = text ? safeJson(text) : undefined;
+      const message =
+        json && typeof json === "object" && "message" in json
+          ? String((json as { message: unknown }).message)
+          : `Request failed (${response.status})`;
+      throw new ApiError(message, response.status);
+    }
+    if (!response.body) return;
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        onChunk(JSON.parse(line) as TerminalChunk);
+      }
+      if (done) break;
+    }
+    if (buffer.trim()) onChunk(JSON.parse(buffer) as TerminalChunk);
   },
   uploadUrl: (settings: SettingsState, sessionId: string, uploadId: string) => {
     const url = new URL(

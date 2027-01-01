@@ -119,7 +119,7 @@ button {
 
 .sidebar, .inspector { display: none; }
 
-.chat, .layout > .panel {
+.chat, .layout > .panel, .layout > .terminal-view {
   min-height: 0;
   min-width: 0;
 }
@@ -743,19 +743,22 @@ button {
 
 .tabbar {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  padding: 8px 12px calc(8px + var(--safe-bottom));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px 8px calc(8px + var(--safe-bottom));
   border-top: 1px solid var(--line);
   background: #0b1014;
 }
 
 .tabbar button {
   min-height: 42px;
+  min-width: 0;
+  padding: 0 4px;
   border-radius: 12px;
   background: var(--bg-soft);
   border: 1px solid var(--line);
   color: var(--muted);
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -896,9 +899,9 @@ button {
   .hide-desktop { display: none !important; }
   .messages { padding: 20px 24px; }
   .composer { padding-left: 24px; padding-right: 24px; }
-  .panel { padding: 20px 24px; }
+  .panel, .terminal-view { padding: 20px 24px; }
   .tabbar {
-    grid-template-columns: repeat(3, 160px);
+    grid-template-columns: repeat(4, 140px);
     justify-content: center;
     padding-left: 24px;
     padding-right: 24px;
@@ -910,6 +913,77 @@ button {
   .card-list {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+.terminal-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px;
+  gap: 10px;
+}
+
+.terminal-toolbar,
+.terminal-composer,
+.terminal-history {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.terminal-cwd {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.terminal-output {
+  flex: 1;
+  min-height: 160px;
+  margin: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: #081016;
+  color: #d7efe4;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.terminal-composer input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  padding: 12px;
+  font-size: 16px;
+  touch-action: manipulation;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.terminal-files {
+  display: grid;
+  gap: 8px;
+}
+
+.artifact-card .ghost,
+.attach-chip .ghost {
+  min-height: 32px;
+  font-size: 12px;
 }
 
 @media (max-width: 959px) {

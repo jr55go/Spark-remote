@@ -53,16 +53,53 @@ export function revokePending(items: PendingAttachment[]) {
   }
 }
 
-const ARTIFACT_PATH =
-  /(?:^|[\s`"'(<])((?:\/tmp\/opencode|\/home\/[^\s"'<>]+|\/[^\s"'<>]+)\.(?:pdf|csv|txt|md|html|htm|json|png|jpe?g|webp|gif|zip|py|sh|ts|js))/gi;
+const ARTIFACT_EXT =
+  "pdf|csv|tsv|txt|md|markdown|html|htm|json|jsonl|png|jpe?g|webp|gif|svg|zip|tar|gz|tgz|7z|py|sh|bash|ts|tsx|js|jsx|yml|yaml|xml|toml|sql|log|docx|xlsx|pptx|doc|xls|ppt|odt|ods|rtf|wav|mp3|mp4|webm|ipynb|go|rs|java";
 
-export function extractArtifactPaths(text: string): string[] {
+const ABSOLUTE_ARTIFACT_PATH = new RegExp(
+  String.raw`(?:^|[\s\`"'(<\[])((?:\/tmp\/opencode|\/home\/[^\s"'<>]+|\/[^\s"'<>]+)\.(?:${ARTIFACT_EXT}))`,
+  "gi",
+);
+
+const RELATIVE_ARTIFACT_PATH = new RegExp(
+  String.raw`(?:^|[\s\`"'(<\[])((?:\.{1,2}\/)?(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:${ARTIFACT_EXT}))`,
+  "gi",
+);
+
+export function extractArtifactPaths(text: string, directory?: string): string[] {
   const found = new Set<string>();
-  for (const match of text.matchAll(ARTIFACT_PATH)) {
-    const value = (match[1] ?? "").replace(/[),.;]+$/, "");
+  for (const match of text.matchAll(ABSOLUTE_ARTIFACT_PATH)) {
+    const value = cleanArtifactPath(match[1] ?? "");
     if (value.startsWith("/") && !value.includes("..")) found.add(value);
   }
+  if (directory) {
+    for (const match of text.matchAll(RELATIVE_ARTIFACT_PATH)) {
+      const value = cleanArtifactPath(match[1] ?? "");
+      if (!value || value.startsWith("/") || value.includes("://") || value.includes("..")) continue;
+      if (value.split("/").some((part) => part.startsWith("."))) continue;
+      found.add(joinPath(directory, value));
+    }
+  }
   return [...found];
+}
+
+export function collectMessageArtifacts(
+  message: { text: string; parts?: Array<{ text?: string; tool?: { summary?: string; detail?: string } }> },
+  directory?: string,
+): string[] {
+  const chunks = [
+    message.text,
+    ...(message.parts ?? []).flatMap((part) => [part.text ?? "", part.tool?.summary ?? "", part.tool?.detail ?? ""]),
+  ];
+  return extractArtifactPaths(chunks.join("\n"), directory);
+}
+
+function cleanArtifactPath(value: string): string {
+  return value.replace(/[),.;:]+$/, "").replace(/^['"]|['"]$/g, "");
+}
+
+function joinPath(directory: string, relative: string): string {
+  return `${directory.replace(/\/$/, "")}/${relative.replace(/^\.\//, "")}`;
 }
 
 export function isImageAttachment(item: Pick<ChatAttachment, "kind" | "mime" | "name">): boolean {
