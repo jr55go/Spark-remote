@@ -148,8 +148,88 @@ export function allowedFileRoots(
   return uniqueRoots(roots);
 }
 
+export const PREVIEW_MAX_BYTES = 256 * 1024;
+
+const TEXT_PREVIEW_EXTENSIONS = new Set([
+  ".txt",
+  ".md",
+  ".markdown",
+  ".csv",
+  ".tsv",
+  ".json",
+  ".jsonl",
+  ".log",
+  ".yml",
+  ".yaml",
+  ".xml",
+  ".toml",
+  ".ini",
+  ".html",
+  ".htm",
+  ".css",
+  ".js",
+  ".jsx",
+  ".ts",
+  ".tsx",
+  ".py",
+  ".sh",
+  ".bash",
+  ".sql",
+  ".go",
+  ".rs",
+  ".java",
+  ".c",
+  ".cpp",
+  ".h",
+  ".rb",
+  ".php",
+  ".svg",
+]);
+
 export function contentTypeFor(filePath: string): string {
   return CONTENT_TYPES[path.extname(filePath).toLowerCase()] ?? "application/octet-stream";
+}
+
+export function previewKindFor(filePath: string): "text" | "image" | "pdf" | "binary" {
+  const ext = path.extname(filePath).toLowerCase();
+  if (IMAGE_EXTENSIONS.has(ext)) return "image";
+  if (ext === ".pdf") return "pdf";
+  if (TEXT_PREVIEW_EXTENSIONS.has(ext)) return "text";
+  return "binary";
+}
+
+export function buildFilePreview(filePath: string): {
+  name: string;
+  path: string;
+  size: number;
+  mime: string;
+  kind: "text" | "image" | "pdf" | "binary";
+  text?: string;
+  truncated?: boolean;
+} {
+  const stat = fs.statSync(filePath);
+  const kind = previewKindFor(filePath);
+  const payload = {
+    name: path.basename(filePath),
+    path: filePath,
+    size: stat.size,
+    mime: contentTypeFor(filePath),
+    kind,
+  };
+  if (kind !== "text") return payload;
+  const length = Math.min(stat.size, PREVIEW_MAX_BYTES);
+  const buffer = Buffer.alloc(length);
+  const fd = fs.openSync(filePath, "r");
+  try {
+    fs.readSync(fd, buffer, 0, length, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return {
+    ...payload,
+    text: buffer.toString("utf8"),
+    truncated: stat.size > PREVIEW_MAX_BYTES,
+  };
 }
 
 export function contentDisposition(filename: string, download: boolean): string {

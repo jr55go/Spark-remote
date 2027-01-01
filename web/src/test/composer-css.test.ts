@@ -28,8 +28,12 @@ describe("composer keyboard CSS", () => {
     expect(css).toMatch(/\.terminal-composer input\s*\{[^}]*font-size:\s*16px/s);
   });
 
-  it("keeps four primary tabs readable on a phone-width tab bar", () => {
-    expect(css).toMatch(/\.tabbar\s*\{[^}]*repeat\(4,/s);
-    expect(css).toMatch(/\.tabbar button\s*\{[^}]*font-size:\s*12px/s);
+  it("keeps the manual paste box at 16px so iOS does not zoom", () => {
+    expect(css).toMatch(/\.manual-composer textarea\s*\{[^}]*font-size:\s*16px/s);
+  });
+
+  it("keeps five primary tabs readable on a phone-width tab bar", () => {
+    expect(css).toMatch(/\.tabbar\s*\{[^}]*repeat\(5,/s);
+    expect(css).toMatch(/\.tabbar button\s*\{[^}]*font-size:\s*11px/s);
   });
 });

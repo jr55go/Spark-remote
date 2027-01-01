@@ -11,6 +11,7 @@ import type {
   PermissionCard,
   SessionInfo,
   SettingsState,
+  FilePreviewPayload,
   SkillInfo,
   TerminalChunk,
   TerminalState,
@@ -191,6 +192,11 @@ export const api = {
     if (directory) url.searchParams.set("directory", directory);
     if (settings.token) url.searchParams.set("token", settings.token);
     return url.toString();
+  },
+  filePreview: (settings: SettingsState, absPath: string, directory?: string) => {
+    const params = new URLSearchParams({ path: absPath });
+    if (directory) params.set("directory", directory);
+    return request<FilePreviewPayload>(settings, `/api/files/preview?${params.toString()}`);
   },
   workspaceFiles: (settings: SettingsState, directory?: string, sessionID?: string) => {
     const params = new URLSearchParams();

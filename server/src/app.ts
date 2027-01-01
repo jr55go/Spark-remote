@@ -33,6 +33,7 @@ import {
 import {
   allowedFileRoots,
   allowedMediaRoots,
+  buildFilePreview,
   contentDisposition,
   contentTypeFor,
   resolveSafeFilePath,
@@ -279,7 +280,29 @@ export function createApp(deps: AppDeps) {
       res.setHeader("Cache-Control", "private, max-age=60");
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Content-Disposition", contentDisposition(path.basename(filePath), download));
+      try {
+        res.setHeader("Content-Length", String(fs.statSync(filePath).size));
+      } catch {
+        // Length is optional; the stream still works without it.
+      }
       fs.createReadStream(filePath).pipe(res);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/files/preview", (req, res, next) => {
+    try {
+      const requested = queryString(req.query.path);
+      if (!requested) {
+        res.status(400).json({ error: "invalid", message: "path is required" });
+        return;
+      }
+      const filePath = resolveSafeFilePath(
+        requested,
+        allowedFileRoots(config, [queryString(req.query.directory)]),
+      );
+      res.json(buildFilePreview(filePath));
     } catch (error) {
       next(error);
     }

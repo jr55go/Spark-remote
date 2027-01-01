@@ -704,6 +704,7 @@ describe("Spark Remote UI", () => {
     render(<App />);
     expect(await screen.findByText(/Live OpenCode/)).toBeInTheDocument();
     expect(await screen.findByText("report.pdf")).toBeInTheDocument();
+    expect(screen.getByText("File created")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
     const copyButtons = screen.getAllByRole("button", { name: "Copy" });
     await user.click(copyButtons[copyButtons.length - 1]!);
@@ -731,6 +732,35 @@ describe("Spark Remote UI", () => {
     await user.click(screen.getByLabelText("Open files"));
     expect(await screen.findByText("demo-report.txt")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Download" }).length).toBeGreaterThan(0);
+  });
+
+  it("shows a File created card and text preview after a Terminal command", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText(/Demo Mode is interactive/);
+    await user.click(screen.getByRole("button", { name: "Terminal" }));
+    await user.type(screen.getByLabelText("Terminal command"), "echo hello spark > notes.txt");
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    expect(await screen.findByText("File created")).toBeInTheDocument();
+    expect(screen.getAllByText("notes.txt").length).toBeGreaterThan(0);
+    await user.click(screen.getAllByText("notes.txt")[0]!);
+    expect(await screen.findByText("hello spark")).toBeInTheDocument();
+  });
+
+  it("runs a pasted Manual script and shows elapsed output", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText(/Demo Mode is interactive/);
+    await user.click(screen.getByRole("button", { name: "Manual" }));
+    const box = screen.getByLabelText("Manual command or script");
+    await user.click(box);
+    await user.paste("echo one\necho two > manual.txt");
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    expect(await screen.findByText(/\[exit 0\]/)).toBeInTheDocument();
+    expect(document.querySelector(".terminal-output")?.textContent).toMatch(/one/);
+    expect(await screen.findByText("File created")).toBeInTheDocument();
+    expect(screen.getAllByText("manual.txt").length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Copy output" })).toBeInTheDocument();
   });
 });
 
@@ -789,6 +819,15 @@ function stubLiveBridge(options: { messages: unknown[]; calls?: Array<{ url: str
       }
       if (url.includes("/api/terminal") && method === "GET") {
         return jsonResponse({ terminalId: "pwa", cwd: "/home/spark/src/spark-remote", running: false });
+      }
+      if (url.includes("/api/files/preview")) {
+        return jsonResponse({
+          name: "report.pdf",
+          path: "/tmp/opencode/report.pdf",
+          size: 12,
+          mime: "application/pdf",
+          kind: "pdf",
+        });
       }
       if (url.includes("/api/files")) {
         return new Response("%PDF-demo", {

@@ -153,6 +153,14 @@ describe("demo terminal", () => {
     await engine.runTerminal("cd /tmp/opencode", () => undefined);
     expect(engine.terminalState().cwd).toBe("/tmp/opencode");
   });
+
+  it("runs a multi-line demo script", async () => {
+    const engine = new DemoEngine();
+    const chunks: Array<{ type: string; data?: string }> = [];
+    await engine.runTerminal("echo one\necho two > script.txt", (chunk) => chunks.push(chunk));
+    expect(chunks.some((chunk) => chunk.data?.includes("one"))).toBe(true);
+    expect(engine.readDemoFile("/home/spark/src/spark-remote/script.txt")).toContain("two");
+  });
 });
 
 describe("markdown", () => {

@@ -249,6 +249,10 @@ export class DemoEngine {
     ["/home/spark/src/spark-remote/README.md", "# Spark Remote\nDemo workspace file.\n"],
     ["/tmp/opencode/demo-report.txt", "Demo Mode sample output.\n"],
   ]);
+  private terminalFileTimes = new Map<string, number>([
+    ["/home/spark/src/spark-remote/README.md", Date.now() - 60_000],
+    ["/tmp/opencode/demo-report.txt", Date.now() - 30_000],
+  ]);
   private turnSeq = 0;
   private syncedOnce = false;
 
@@ -288,6 +292,10 @@ export class DemoEngine {
       ["/home/spark/src/spark-remote/README.md", "# Spark Remote\nDemo workspace file.\n"],
       ["/tmp/opencode/demo-report.txt", "Demo Mode sample output.\n"],
     ]);
+    this.terminalFileTimes = new Map<string, number>([
+      ["/home/spark/src/spark-remote/README.md", Date.now() - 60_000],
+      ["/tmp/opencode/demo-report.txt", Date.now() - 30_000],
+    ]);
   }
 
   terminalState() {
@@ -300,7 +308,7 @@ export class DemoEngine {
         name: filePath.split("/").at(-1) ?? filePath,
         path: filePath,
         size: content.length,
-        mtime: Date.now(),
+        mtime: this.terminalFileTimes.get(filePath) ?? Date.now(),
         kind: /\.(png|jpe?g|webp|gif)$/i.test(filePath) ? ("image" as const) : ("file" as const),
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -324,7 +332,9 @@ export class DemoEngine {
     onChunk({ type: "started", id: "demo_run", cwd: this.terminalCwd });
     try {
       await wait(40, abort.signal);
-      const result = this.executeDemoCommand(trimmed);
+      const result = trimmed.includes("\n")
+        ? this.executeDemoScript(trimmed)
+        : this.executeDemoCommand(trimmed);
       if (result.stdout) onChunk({ type: "stdout", data: result.stdout });
       if (result.stderr) onChunk({ type: "stderr", data: result.stderr });
       onChunk({ type: "exit", id: "demo_run", cwd: this.terminalCwd, code: result.code });
@@ -338,6 +348,22 @@ export class DemoEngine {
     } finally {
       if (this.terminalAbort === abort) this.terminalAbort = null;
     }
+  }
+
+  private executeDemoScript(script: string): { stdout: string; stderr: string; code: number } {
+    let stdout = "";
+    let stderr = "";
+    let code = 0;
+    for (const line of script.split("\n")) {
+      const command = line.trim();
+      if (!command || command.startsWith("#")) continue;
+      const result = this.executeDemoCommand(command);
+      stdout += result.stdout;
+      stderr += result.stderr;
+      code = result.code;
+      if (code !== 0) break;
+    }
+    return { stdout, stderr, code };
   }
 
   private executeDemoCommand(command: string): { stdout: string; stderr: string; code: number } {
@@ -369,12 +395,16 @@ export class DemoEngine {
     if (redirect) {
       const filePath = resolveDemoPath(this.terminalCwd, redirect[2] ?? "notes.txt");
       this.terminalFiles.set(filePath, `${unquote(redirect[1] ?? "")}\n`);
+      this.terminalFileTimes.set(filePath, Date.now());
       return { stdout: "", stderr: "", code: 0 };
     }
     const touch = command.match(/^touch\s+(\S+)$/);
     if (touch) {
       const filePath = resolveDemoPath(this.terminalCwd, touch[1] ?? "untitled.txt");
-      if (!this.terminalFiles.has(filePath)) this.terminalFiles.set(filePath, "");
+      if (!this.terminalFiles.has(filePath)) {
+        this.terminalFiles.set(filePath, "");
+        this.terminalFileTimes.set(filePath, Date.now());
+      }
       return { stdout: "", stderr: "", code: 0 };
     }
     const cat = command.match(/^cat\s+(\S+)$/);

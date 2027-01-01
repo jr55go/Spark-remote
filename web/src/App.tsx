@@ -14,6 +14,10 @@ import { AUTO_MODEL, isAutoModel, withAutoModel } from "./auto-route";
 import { AutomationsView } from "./AutomationsView";
 import { DemoEngine } from "./demo";
 import { downloadBlob, downloadFromUrl, filenameFromPath } from "./download";
+import { FileCreatedCard } from "./FileCreatedCard";
+import { FilePreview, type FilePreviewState } from "./FilePreview";
+import { ManualView } from "./ManualView";
+import { formatElapsed, previewKindFor, truncatePreviewText } from "./preview";
 import { renderMarkdown } from "./markdown";
 import { extractLocalImagePaths, localPathFromSrc, rewriteMarkdownMedia, rewriteRenderedMedia } from "./media";
 import { ensureNotificationPermission, notify } from "./notify";
@@ -87,9 +91,18 @@ export default function App() {
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFile[]>([]);
   const [terminalCwd, setTerminalCwd] = useState("");
   const [terminalOutput, setTerminalOutput] = useState("");
+  const [manualOutput, setManualOutput] = useState("");
   const [terminalRunning, setTerminalRunning] = useState(false);
+  const [manualElapsedMs, setManualElapsedMs] = useState(0);
+  const [terminalCreated, setTerminalCreated] = useState<WorkspaceFile[]>([]);
+  const [manualCreated, setManualCreated] = useState<WorkspaceFile[]>([]);
+  const [chatCreated, setChatCreated] = useState<WorkspaceFile[]>([]);
+  const [preview, setPreview] = useState<FilePreviewState | null>(null);
+  const [notice, setNotice] = useState("");
   const terminalAbortRef = useRef<AbortController | null>(null);
   const terminalRunIdRef = useRef<string>("");
+  const filesBeforeRunRef = useRef<WorkspaceFile[]>([]);
+  const manualStartedAtRef = useRef(0);
   const terminalId = "pwa";
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [catalogs, setCatalogs] = useState<string[]>([]);
@@ -147,6 +160,14 @@ export default function App() {
   useEffect(() => {
     scrollMessagesToBottom();
   }, [messages, permission, thinkingSince]);
+
+  useEffect(() => {
+    if (!terminalRunning || !manualStartedAtRef.current) return;
+    const timer = window.setInterval(() => {
+      setManualElapsedMs(Date.now() - manualStartedAtRef.current);
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [terminalRunning]);
 
   useEffect(() => {
     if (!attachMenu) return;
@@ -287,7 +308,11 @@ export default function App() {
     setSyncStatus("");
     setTerminalCwd(demo.terminalState().cwd);
     setTerminalOutput("");
+    setManualOutput("");
     setTerminalRunning(false);
+    setTerminalCreated([]);
+    setManualCreated([]);
+    setChatCreated([]);
     setWorkspaceFiles(demo.listWorkspaceFiles());
     if (reason) setError(reason);
   }
@@ -440,7 +465,7 @@ export default function App() {
       steerPromptAcceptedRef.current = false;
       stopThinking();
       if (mode === "live" && activeIdRef.current) void loadLiveMessages(activeIdRef.current);
-      void refreshWorkspaceFiles();
+      void refreshCreatedChatFiles();
     }
   }
 
@@ -594,6 +619,8 @@ export default function App() {
       lastRouteRef.current = null;
       setLastRoute(null);
     }
+    filesBeforeRunRef.current = workspaceFiles;
+    setChatCreated([]);
     setThinkingSince(Date.now());
     setSlowFirstToken(false);
     stickToBottomRef.current = true;
@@ -931,35 +958,117 @@ export default function App() {
   async function downloadPath(filePath: string) {
     const name = filenameFromPath(filePath);
     try {
-      if (mode === "demo") {
-        const content = demo.readDemoFile(filePath) ?? `Demo Mode placeholder for ${name}\n`;
-        await downloadBlob(new Blob([content], { type: "text/plain" }), name);
-        return;
-      }
-      await downloadFromUrl(api.fileUrl(settings, filePath, true, active?.directory), name, settings.token);
+      const result =
+        mode === "demo"
+          ? await downloadBlob(
+              new Blob([demo.readDemoFile(filePath) ?? `Demo Mode placeholder for ${name}\n`], { type: "text/plain" }),
+              name,
+            )
+          : await downloadFromUrl(api.fileUrl(settings, filePath, true, active?.directory), name, settings.token);
+      setNotice(result.message);
+      setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not download that file.");
     }
   }
 
-  async function runTerminalCommand(command: string) {
+  async function openPreview(filePath: string) {
+    setSheet(null);
+    const name = filenameFromPath(filePath);
+    const listed = workspaceFiles.find((file) => file.path === filePath);
+    setPreview({
+      name,
+      path: filePath,
+      size: listed?.size,
+      kind: previewKindFor(name),
+      loading: true,
+    });
+    try {
+      if (mode === "demo") {
+        const kind = previewKindFor(name);
+        const raw = demo.readDemoFile(filePath) ?? "";
+        const previewText = kind === "text" ? truncatePreviewText(raw) : { text: undefined, truncated: false };
+        setPreview({
+          name,
+          path: filePath,
+          size: listed?.size ?? raw.length,
+          kind,
+          text: previewText.text,
+          truncated: previewText.truncated,
+          src: kind === "image" || kind === "pdf" ? undefined : undefined,
+        });
+        return;
+      }
+      const payload = await api.filePreview(settings, filePath, active?.directory);
+      setPreview({
+        name: payload.name,
+        path: payload.path,
+        size: payload.size,
+        kind: payload.kind,
+        text: payload.text,
+        truncated: payload.truncated,
+        src:
+          payload.kind === "image"
+            ? api.mediaUrl(settings, payload.path)
+            : payload.kind === "pdf"
+              ? api.fileUrl(settings, payload.path, false, active?.directory)
+              : undefined,
+      });
+    } catch (err) {
+      setPreview({
+        name,
+        path: filePath,
+        size: listed?.size,
+        kind: "binary",
+        error: err instanceof Error ? err.message : "Could not preview that file.",
+      });
+    }
+  }
+
+  function createdSince(before: WorkspaceFile[], after: WorkspaceFile[]): WorkspaceFile[] {
+    const previous = new Map(before.map((file) => [file.path, file]));
+    return after.filter((file) => {
+      const prior = previous.get(file.path);
+      return !prior || prior.mtime !== file.mtime || prior.size !== file.size;
+    });
+  }
+
+  async function refreshCreatedChatFiles() {
+    const before = filesBeforeRunRef.current.length ? filesBeforeRunRef.current : workspaceFiles;
+    await refreshWorkspaceFiles();
+    const after = mode === "demo" ? demo.listWorkspaceFiles() : (await api.workspaceFiles(settings, active?.directory, active?.id).catch(() => ({ files: [] }))).files;
+    setChatCreated(createdSince(before, after));
+  }
+
+  async function runHostCommand(command: string, target: "terminal" | "manual") {
+    const before = workspaceFiles;
+    filesBeforeRunRef.current = before;
     setTerminalRunning(true);
-    setTerminalOutput((current) => `${current}${current ? "\n" : ""}$ ${command}\n`);
+    if (target === "manual") {
+      manualStartedAtRef.current = Date.now();
+      setManualElapsedMs(0);
+      setManualCreated([]);
+      setManualOutput((current) => `${current}${current ? "\n" : ""}$ ${command}\n`);
+    } else {
+      setTerminalCreated([]);
+      setTerminalOutput((current) => `${current}${current ? "\n" : ""}$ ${command}\n`);
+    }
     const abort = new AbortController();
     terminalAbortRef.current = abort;
+    const append = (text: string) => {
+      if (target === "manual") setManualOutput((current) => current + text);
+      else setTerminalOutput((current) => current + text);
+    };
     try {
       const onChunk = (chunk: { type: string; data?: string; cwd?: string; id?: string; code?: number | null; message?: string; truncated?: boolean }) => {
         if (chunk.type === "started" && chunk.id) terminalRunIdRef.current = chunk.id;
         if (chunk.cwd) setTerminalCwd(chunk.cwd);
-        if (chunk.type === "stdout" || chunk.type === "stderr") {
-          setTerminalOutput((current) => current + (chunk.data ?? ""));
-        }
-        if (chunk.type === "error" && chunk.message) {
-          setTerminalOutput((current) => `${current}${chunk.message}\n`);
-        }
+        if (chunk.type === "stdout" || chunk.type === "stderr") append(chunk.data ?? "");
+        if (chunk.type === "error" && chunk.message) append(`${chunk.message}\n`);
         if (chunk.type === "exit") {
           const code = chunk.code ?? 0;
-          setTerminalOutput((current) => `${current}${chunk.truncated ? "\n[output truncated]\n" : ""}[exit ${code}]\n`);
+          const elapsed = target === "manual" ? ` in ${formatElapsed(Date.now() - manualStartedAtRef.current)}` : "";
+          append(`${chunk.truncated ? "\n[output truncated]\n" : ""}[exit ${code}]${elapsed}\n`);
         }
       };
       if (mode === "demo") await demo.runTerminal(command, onChunk);
@@ -973,12 +1082,17 @@ export default function App() {
       }
     } catch (err) {
       if (!(err instanceof DOMException && err.name === "AbortError")) {
-        setTerminalOutput((current) => `${current}${err instanceof Error ? err.message : "Command failed."}\n`);
+        append(`${err instanceof Error ? err.message : "Command failed."}\n`);
       }
     } finally {
       terminalAbortRef.current = null;
       setTerminalRunning(false);
+      if (target === "manual") setManualElapsedMs(Date.now() - manualStartedAtRef.current);
       await refreshWorkspaceFiles();
+      const after = mode === "demo" ? demo.listWorkspaceFiles() : (await api.workspaceFiles(settings, active?.directory, active?.id).catch(() => ({ files: workspaceFiles }))).files;
+      const created = createdSince(before, after);
+      if (target === "manual") setManualCreated(created);
+      else setTerminalCreated(created);
     }
   }
 
@@ -1164,6 +1278,9 @@ export default function App() {
         </button>
       </header>
 
+      {notice && view !== "chat" ? <div className="banner">{notice}</div> : null}
+      {error && view !== "chat" ? <div className="banner warn">{error}</div> : null}
+
       <div className="layout">
         <aside className="sidebar hide-mobile">
           <SessionList
@@ -1207,10 +1324,34 @@ export default function App() {
             running={terminalRunning}
             output={terminalOutput}
             files={workspaceFiles}
-            onRun={runTerminalCommand}
+            createdFiles={terminalCreated}
+            onRun={(command) => runHostCommand(command, "terminal")}
             onStop={() => void stopTerminalCommand()}
-            onClear={() => setTerminalOutput("")}
+            onClear={() => {
+              setTerminalOutput("");
+              setTerminalCreated([]);
+            }}
             onCopy={(value) => void copyText(value)}
+            onPreview={(filePath) => void openPreview(filePath)}
+            onDownload={(filePath) => void downloadPath(filePath)}
+          />
+        ) : view === "manual" ? (
+          <ManualView
+            mode={mode}
+            cwd={terminalCwd || active?.directory || ""}
+            running={terminalRunning}
+            output={manualOutput}
+            elapsedMs={manualElapsedMs}
+            createdFiles={manualCreated}
+            onRun={(command) => runHostCommand(command, "manual")}
+            onStop={() => void stopTerminalCommand()}
+            onClear={() => {
+              setManualOutput("");
+              setManualCreated([]);
+              setManualElapsedMs(0);
+            }}
+            onCopy={(value) => void copyText(value)}
+            onPreview={(filePath) => void openPreview(filePath)}
             onDownload={(filePath) => void downloadPath(filePath)}
           />
         ) : (
@@ -1222,6 +1363,7 @@ export default function App() {
           ) : null}
           {slowFirstToken && thinkingSince ? <div className="banner warn">{WAITING_FOR_FIRST_TOKEN}</div> : null}
           {error ? <div className="banner warn">{error}</div> : null}
+          {notice ? <div className="banner">{notice}</div> : null}
           <div
             className="messages"
             ref={messagesRef}
@@ -1235,7 +1377,7 @@ export default function App() {
             {messages.length === 0 && !thinkingSince ? (
               <div className="empty">Ask a question, or tell the agent what to inspect, build, or fix.</div>
             ) : (
-              messages.map((message) => (
+              messages.map((message, index) => (
                 <MessageBubble
                   key={message.id}
                   message={message}
@@ -1244,6 +1386,11 @@ export default function App() {
                   uploadUrl={(uploadId) => (active?.id ? api.uploadUrl(settings, active.id, uploadId) : "")}
                   directory={active?.directory}
                   onDownload={(filePath) => void downloadPath(filePath)}
+                  onPreview={(filePath) => void openPreview(filePath)}
+                  createdFiles={
+                    message.role === "assistant" && index === messages.length - 1 ? chatCreated : []
+                  }
+                  workspaceFiles={workspaceFiles}
                   onCopy={copyText}
                   onRetry={() => void retryMessage(message)}
                   onEdit={() => editMessage(message)}
@@ -1423,6 +1570,9 @@ export default function App() {
         <button type="button" className={view === "terminal" ? "active" : ""} onClick={() => setView("terminal")}>
           Terminal
         </button>
+        <button type="button" className={view === "manual" ? "active" : ""} onClick={() => setView("manual")}>
+          Manual
+        </button>
         <button type="button" className={view === "skills" ? "active" : ""} onClick={() => setView("skills")}>
           Skills
         </button>
@@ -1533,6 +1683,7 @@ export default function App() {
               directory={active?.directory}
               mediaUrl={(absPath) => api.mediaUrl(settings, absPath)}
               onDownload={(filePath) => void downloadPath(filePath)}
+              onPreview={(filePath) => void openPreview(filePath)}
               onOpenImage={setLightbox}
             />
           </div>
@@ -1543,6 +1694,10 @@ export default function App() {
         <div className="lightbox" onClick={() => setLightbox(null)}>
           <img src={lightbox} alt="Attachment preview" />
         </div>
+      ) : null}
+
+      {preview ? (
+        <FilePreview preview={preview} onClose={() => setPreview(null)} onDownload={(filePath) => void downloadPath(filePath)} />
       ) : null}
 
       {sheet === "new" ? (
@@ -1738,6 +1893,9 @@ function MessageBubble({
   uploadUrl,
   directory,
   onDownload,
+  onPreview,
+  createdFiles,
+  workspaceFiles,
   onCopy,
   onRetry,
   onEdit,
@@ -1749,6 +1907,9 @@ function MessageBubble({
   uploadUrl: (uploadId: string) => string;
   directory?: string;
   onDownload: (filePath: string) => void;
+  onPreview: (filePath: string) => void;
+  createdFiles: WorkspaceFile[];
+  workspaceFiles: WorkspaceFile[];
   onCopy: (value: string) => void;
   onRetry: () => void;
   onEdit: () => void;
@@ -1819,7 +1980,26 @@ function MessageBubble({
           {artifacts
             .filter((item) => !previewPaths.includes(item))
             .map((absPath) => (
-              <ArtifactCard key={absPath} path={absPath} onDownload={onDownload} />
+              <FileCreatedCard
+                key={absPath}
+                name={absPath.split("/").at(-1) ?? absPath}
+                path={absPath}
+                size={workspaceFiles.find((file) => file.path === absPath)?.size}
+                onPreview={onPreview}
+                onDownload={onDownload}
+              />
+            ))}
+          {createdFiles
+            .filter((file) => !artifacts.includes(file.path) && !previewPaths.includes(file.path))
+            .map((file) => (
+              <FileCreatedCard
+                key={`created-${file.path}`}
+                name={file.name}
+                path={file.path}
+                size={file.size}
+                onPreview={onPreview}
+                onDownload={onDownload}
+              />
             ))}
         </>
       )}
@@ -1899,28 +2079,13 @@ function AttachmentList({
   );
 }
 
-function ArtifactCard({ path, onDownload }: { path: string; onDownload: (filePath: string) => void }) {
-  const name = path.split("/").at(-1) ?? path;
-  return (
-    <div className="artifact-card">
-      <span className="attach-ext">{name.split(".").at(-1)?.toUpperCase()}</span>
-      <span>
-        <strong>{name}</strong>
-        <em>{path}</em>
-      </span>
-      <button type="button" className="ghost" onClick={() => onDownload(path)}>
-        Download
-      </button>
-    </div>
-  );
-}
-
 function FilesDrawer({
   messages,
   files,
   directory,
   mediaUrl,
   onDownload,
+  onPreview,
   onOpenImage,
 }: {
   messages: ChatMessage[];
@@ -1928,6 +2093,7 @@ function FilesDrawer({
   directory?: string;
   mediaUrl: (absPath: string) => string;
   onDownload: (filePath: string) => void;
+  onPreview: (filePath: string) => void;
   onOpenImage: (src: string) => void;
 }) {
   const seen = new Set<string>();
@@ -1969,16 +2135,20 @@ function FilesDrawer({
         return (
           <div key={`${item.path ?? item.name}-${index}`} className="artifact-card">
             {image && src ? (
-              <button type="button" className="attach-image" onClick={() => onOpenImage(src)}>
+              <button type="button" className="attach-image" onClick={() => (item.path ? onPreview(item.path) : onOpenImage(src))}>
                 <img src={src} alt={item.name} />
               </button>
             ) : (
               <span className="attach-ext">{item.name.split(".").at(-1)?.toUpperCase()}</span>
             )}
-            <span>
+            <button
+              type="button"
+              className="file-created-main"
+              onClick={() => (item.path ? onPreview(item.path) : undefined)}
+            >
               <strong>{item.name}</strong>
               <em>{item.path}</em>
-            </span>
+            </button>
             {item.path ? (
               <button type="button" className="ghost" onClick={() => onDownload(item.path!)}>
                 Download

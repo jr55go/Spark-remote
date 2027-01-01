@@ -67,6 +67,17 @@ describe("created file discovery and download", () => {
     expect(markdown.status).toBe(200);
     expect(await markdown.text()).toContain("# created");
 
+    const preview = await fetch(
+      `${bridge.url}/api/files/preview?path=${encodeURIComponent(csv)}&directory=${encodeURIComponent(workspace)}`,
+    );
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({
+      name: "notes.csv",
+      kind: "text",
+      text: "a,b\n1,2\n",
+      truncated: false,
+    });
+
     const traversal = await fetch(
       `${bridge.url}/api/files?path=${encodeURIComponent(`${workspace}/../../etc/passwd`)}&download=1`,
     );

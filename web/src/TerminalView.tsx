@@ -1,5 +1,6 @@
 import { FormEvent, KeyboardEvent, PointerEvent, useEffect, useRef, useState } from "react";
 import { formatBytes } from "./attachments";
+import { FileCreatedCard } from "./FileCreatedCard";
 import type { ConnectionMode, WorkspaceFile } from "./types";
 
 export function TerminalView({
@@ -8,10 +9,12 @@ export function TerminalView({
   running,
   output,
   files,
+  createdFiles,
   onRun,
   onStop,
   onClear,
   onCopy,
+  onPreview,
   onDownload,
 }: {
   mode: ConnectionMode;
@@ -19,10 +22,12 @@ export function TerminalView({
   running: boolean;
   output: string;
   files: WorkspaceFile[];
+  createdFiles: WorkspaceFile[];
   onRun: (command: string) => Promise<void>;
   onStop: () => void;
   onClear: () => void;
   onCopy: (value: string) => void;
+  onPreview: (filePath: string) => void;
   onDownload: (filePath: string) => void;
 }) {
   const [draft, setDraft] = useState("");
@@ -92,6 +97,20 @@ export function TerminalView({
       <pre className="terminal-output" ref={outputRef} aria-live="polite">
         {output || "Type a command and tap Run. Use cd to move around; the folder stays put between commands."}
       </pre>
+      {createdFiles.length ? (
+        <div className="created-files" aria-label="Files created">
+          {createdFiles.map((file) => (
+            <FileCreatedCard
+              key={file.path}
+              name={file.name}
+              path={file.path}
+              size={file.size}
+              onPreview={onPreview}
+              onDownload={onDownload}
+            />
+          ))}
+        </div>
+      ) : null}
       {history.length ? (
         <div className="terminal-history" aria-label="Recent commands">
           {history.slice(0, 6).map((item) => (
@@ -143,14 +162,16 @@ export function TerminalView({
           <div className="files-list">
             {files.slice(0, 12).map((file) => (
               <div key={file.path} className="artifact-card">
-                <span className="attach-ext">{file.name.split(".").at(-1)?.toUpperCase()}</span>
-                <span>
-                  <strong>{file.name}</strong>
-                  <em>
-                    {file.path}
-                    {file.size ? ` · ${formatBytes(file.size)}` : ""}
-                  </em>
-                </span>
+                <button type="button" className="file-open-main" onClick={() => onPreview(file.path)}>
+                  <span className="attach-ext">{file.name.split(".").at(-1)?.toUpperCase()}</span>
+                  <span>
+                    <strong>{file.name}</strong>
+                    <em>
+                      {file.path}
+                      {file.size ? ` · ${formatBytes(file.size)}` : ""}
+                    </em>
+                  </span>
+                </button>
                 <button type="button" className="ghost" onClick={() => onDownload(file.path)}>
                   Download
                 </button>
