@@ -30,7 +30,17 @@ import {
   modelSupportsTools,
   modelSupportsVision,
 } from "./ollama-capabilities.js";
-import { allowedMediaRoots, contentTypeFor, resolveSafeFilePath, resolveSafeMediaPath } from "./media-files.js";
+import {
+  allowedFileRoots,
+  allowedMediaRoots,
+  buildFilePreview,
+  contentDisposition,
+  contentTypeFor,
+  resolveSafeFilePath,
+  resolveSafeMediaPath,
+} from "./media-files.js";
+import { TerminalManager } from "./terminal.js";
+import { listWorkspaceFiles } from "./workspace-files.js";
 import {
   attachmentsForClient,
   attachmentsNeedVision,
@@ -111,6 +121,7 @@ export function createApp(deps: AppDeps) {
   const hub = deps.hub ?? new EventHub(client);
   const sessionPromptAborts = new Map<string, AbortController>();
   const automationFallback = new AutomationFallbackStore();
+  const terminal = new TerminalManager(config);
   const modelSync = deps.modelSync ?? {};
   const runModelSync = modelSync.sync ?? syncOllamaModelsToOpencodeConfig;
   const autoSyncEnabled = modelSync.autoSync !== false;
@@ -260,18 +271,122 @@ export function createApp(deps: AppDeps) {
         res.status(400).json({ error: "invalid", message: "path is required" });
         return;
       }
-      const filePath = resolveSafeFilePath(requested, allowedMediaRoots(config));
+      const filePath = resolveSafeFilePath(
+        requested,
+        allowedFileRoots(config, [queryString(req.query.directory)]),
+      );
       const download = queryString(req.query.download) === "1";
       res.setHeader("Content-Type", contentTypeFor(filePath));
       res.setHeader("Cache-Control", "private, max-age=60");
       res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader(
-        "Content-Disposition",
-        `${download ? "attachment" : "inline"}; filename="${path.basename(filePath).replace(/"/g, "")}"`,
-      );
+      res.setHeader("Content-Disposition", contentDisposition(path.basename(filePath), download));
+      try {
+        res.setHeader("Content-Length", String(fs.statSync(filePath).size));
+      } catch {
+        // Length is optional; the stream still works without it.
+      }
       fs.createReadStream(filePath).pipe(res);
     } catch (error) {
       next(error);
+    }
+  });
+
+  api.get("/files/preview", (req, res, next) => {
+    try {
+      const requested = queryString(req.query.path);
+      if (!requested) {
+        res.status(400).json({ error: "invalid", message: "path is required" });
+        return;
+      }
+      const filePath = resolveSafeFilePath(
+        requested,
+        allowedFileRoots(config, [queryString(req.query.directory)]),
+      );
+      res.json(buildFilePreview(filePath));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/workspace/files", (req, res, next) => {
+    try {
+      res.json(
+        listWorkspaceFiles(config, {
+          directory: queryString(req.query.directory),
+          sessionID: queryString(req.query.sessionID),
+        }),
+      );
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.get("/terminal", (req, res, next) => {
+    try {
+      const terminalId = queryString(req.query.terminalId) ?? "default";
+      res.json(terminal.getState(terminalId, queryString(req.query.directory)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/terminal/cwd", (req, res, next) => {
+    try {
+      const terminalId = String(req.body?.terminalId ?? "default");
+      const cwd = String(req.body?.cwd ?? "").trim();
+      if (!cwd) {
+        res.status(400).json({ error: "invalid", message: "cwd is required" });
+        return;
+      }
+      res.json(terminal.setCwd(terminalId, cwd, queryString(req.body?.directory)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/terminal/cancel", (req, res, next) => {
+    try {
+      const terminalId = String(req.body?.terminalId ?? "default");
+      const runId = typeof req.body?.runId === "string" ? req.body.runId : undefined;
+      res.json(terminal.cancel(terminalId, runId));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  api.post("/terminal/exec", async (req, res, next) => {
+    const abort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) abort.abort();
+    };
+    res.on("close", onClose);
+    try {
+      const terminalId = String(req.body?.terminalId ?? "default");
+      const command = String(req.body?.command ?? "").trim();
+      const cwd = queryString(req.body?.cwd);
+      const directory = queryString(req.body?.directory);
+      if (!command) {
+        res.status(400).json({ error: "invalid", message: "command is required" });
+        return;
+      }
+      res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.flushHeaders?.();
+      await terminal.run({ terminalId, command, cwd, directory }, (chunk) => {
+        if (!res.writableEnded) res.write(`${JSON.stringify(chunk)}\n`);
+      }, abort.signal);
+      res.end();
+    } catch (error) {
+      if (!res.headersSent) {
+        next(error);
+        return;
+      }
+      const message = error instanceof Error ? error.message : "Terminal command failed";
+      res.write(`${JSON.stringify({ type: "error", message })}\n`);
+      res.end();
+    } finally {
+      res.off("close", onClose);
     }
   });
 

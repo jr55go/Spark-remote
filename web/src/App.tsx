@@ -2,7 +2,7 @@ import { DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "reac
 import { api, ApiError } from "./api";
 import {
   ATTACH_ACCEPT,
-  extractArtifactPaths,
+  collectMessageArtifacts,
   formatBytes,
   isImageAttachment,
   MAX_CLIENT_UPLOAD_BYTES,
@@ -13,10 +13,16 @@ import {
 import { AUTO_MODEL, isAutoModel, withAutoModel } from "./auto-route";
 import { AutomationsView } from "./AutomationsView";
 import { DemoEngine } from "./demo";
+import { downloadBlob, downloadFromUrl, filenameFromPath } from "./download";
+import { FileCreatedCard } from "./FileCreatedCard";
+import { FilePreview, type FilePreviewState } from "./FilePreview";
+import { ManualView } from "./ManualView";
+import { formatElapsed, previewKindFor, truncatePreviewText } from "./preview";
 import { renderMarkdown } from "./markdown";
 import { extractLocalImagePaths, localPathFromSrc, rewriteMarkdownMedia, rewriteRenderedMedia } from "./media";
 import { ensureNotificationPermission, notify } from "./notify";
 import { SkillsView } from "./SkillsView";
+import { TerminalView } from "./TerminalView";
 import { speechSupported, startSpeech, type SpeechHandle } from "./speech";
 import { loadSettings, saveSettings } from "./storage";
 import type {
@@ -42,6 +48,7 @@ import type {
   SettingsState,
   SkillInfo,
   ToolActivity,
+  WorkspaceFile,
 } from "./types";
 
 const demo = new DemoEngine();
@@ -81,6 +88,22 @@ export default function App() {
   const [folders, setFolders] = useState<FolderListing | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [view, setView] = useState<AppView>("chat");
+  const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFile[]>([]);
+  const [terminalCwd, setTerminalCwd] = useState("");
+  const [terminalOutput, setTerminalOutput] = useState("");
+  const [manualOutput, setManualOutput] = useState("");
+  const [terminalRunning, setTerminalRunning] = useState(false);
+  const [manualElapsedMs, setManualElapsedMs] = useState(0);
+  const [terminalCreated, setTerminalCreated] = useState<WorkspaceFile[]>([]);
+  const [manualCreated, setManualCreated] = useState<WorkspaceFile[]>([]);
+  const [chatCreated, setChatCreated] = useState<WorkspaceFile[]>([]);
+  const [preview, setPreview] = useState<FilePreviewState | null>(null);
+  const [notice, setNotice] = useState("");
+  const terminalAbortRef = useRef<AbortController | null>(null);
+  const terminalRunIdRef = useRef<string>("");
+  const filesBeforeRunRef = useRef<WorkspaceFile[]>([]);
+  const manualStartedAtRef = useRef(0);
+  const terminalId = "pwa";
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [catalogs, setCatalogs] = useState<string[]>([]);
   const [automations, setAutomations] = useState<AutomationInfo[]>([]);
@@ -129,8 +152,22 @@ export default function App() {
   }, [settings.bridgeUrl, settings.token, settings.forceDemo]);
 
   useEffect(() => {
+    void refreshWorkspaceFiles();
+    void refreshTerminalState();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, active?.directory, active?.id, settings.bridgeUrl, settings.token]);
+
+  useEffect(() => {
     scrollMessagesToBottom();
   }, [messages, permission, thinkingSince]);
+
+  useEffect(() => {
+    if (!terminalRunning || !manualStartedAtRef.current) return;
+    const timer = window.setInterval(() => {
+      setManualElapsedMs(Date.now() - manualStartedAtRef.current);
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [terminalRunning]);
 
   useEffect(() => {
     if (!attachMenu) return;
@@ -269,6 +306,14 @@ export default function App() {
     setAutomationVia("demo");
     setLibraryError("");
     setSyncStatus("");
+    setTerminalCwd(demo.terminalState().cwd);
+    setTerminalOutput("");
+    setManualOutput("");
+    setTerminalRunning(false);
+    setTerminalCreated([]);
+    setManualCreated([]);
+    setChatCreated([]);
+    setWorkspaceFiles(demo.listWorkspaceFiles());
     if (reason) setError(reason);
   }
 
@@ -420,6 +465,7 @@ export default function App() {
       steerPromptAcceptedRef.current = false;
       stopThinking();
       if (mode === "live" && activeIdRef.current) void loadLiveMessages(activeIdRef.current);
+      void refreshCreatedChatFiles();
     }
   }
 
@@ -573,6 +619,8 @@ export default function App() {
       lastRouteRef.current = null;
       setLastRoute(null);
     }
+    filesBeforeRunRef.current = workspaceFiles;
+    setChatCreated([]);
     setThinkingSince(Date.now());
     setSlowFirstToken(false);
     stickToBottomRef.current = true;
@@ -881,6 +929,180 @@ export default function App() {
     }
   }
 
+  async function refreshWorkspaceFiles() {
+    try {
+      if (mode === "demo") {
+        setWorkspaceFiles(demo.listWorkspaceFiles());
+        return;
+      }
+      const payload = await api.workspaceFiles(settings, active?.directory, active?.id);
+      setWorkspaceFiles(payload.files);
+    } catch {
+      setWorkspaceFiles([]);
+    }
+  }
+
+  async function refreshTerminalState() {
+    try {
+      if (mode === "demo") {
+        setTerminalCwd(demo.terminalState().cwd);
+        return;
+      }
+      const state = await api.terminalState(settings, terminalId, active?.directory);
+      setTerminalCwd(state.cwd);
+    } catch {
+      setTerminalCwd(active?.directory ?? "");
+    }
+  }
+
+  async function downloadPath(filePath: string) {
+    const name = filenameFromPath(filePath);
+    try {
+      const result =
+        mode === "demo"
+          ? await downloadBlob(
+              new Blob([demo.readDemoFile(filePath) ?? `Demo Mode placeholder for ${name}\n`], { type: "text/plain" }),
+              name,
+            )
+          : await downloadFromUrl(api.fileUrl(settings, filePath, true, active?.directory), name, settings.token);
+      setNotice(result.message);
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not download that file.");
+    }
+  }
+
+  async function openPreview(filePath: string) {
+    setSheet(null);
+    const name = filenameFromPath(filePath);
+    const listed = workspaceFiles.find((file) => file.path === filePath);
+    setPreview({
+      name,
+      path: filePath,
+      size: listed?.size,
+      kind: previewKindFor(name),
+      loading: true,
+    });
+    try {
+      if (mode === "demo") {
+        const kind = previewKindFor(name);
+        const raw = demo.readDemoFile(filePath) ?? "";
+        const previewText = kind === "text" ? truncatePreviewText(raw) : { text: undefined, truncated: false };
+        setPreview({
+          name,
+          path: filePath,
+          size: listed?.size ?? raw.length,
+          kind,
+          text: previewText.text,
+          truncated: previewText.truncated,
+          src: kind === "image" || kind === "pdf" ? undefined : undefined,
+        });
+        return;
+      }
+      const payload = await api.filePreview(settings, filePath, active?.directory);
+      setPreview({
+        name: payload.name,
+        path: payload.path,
+        size: payload.size,
+        kind: payload.kind,
+        text: payload.text,
+        truncated: payload.truncated,
+        src:
+          payload.kind === "image"
+            ? api.mediaUrl(settings, payload.path)
+            : payload.kind === "pdf"
+              ? api.fileUrl(settings, payload.path, false, active?.directory)
+              : undefined,
+      });
+    } catch (err) {
+      setPreview({
+        name,
+        path: filePath,
+        size: listed?.size,
+        kind: "binary",
+        error: err instanceof Error ? err.message : "Could not preview that file.",
+      });
+    }
+  }
+
+  function createdSince(before: WorkspaceFile[], after: WorkspaceFile[]): WorkspaceFile[] {
+    const previous = new Map(before.map((file) => [file.path, file]));
+    return after.filter((file) => {
+      const prior = previous.get(file.path);
+      return !prior || prior.mtime !== file.mtime || prior.size !== file.size;
+    });
+  }
+
+  async function refreshCreatedChatFiles() {
+    const before = filesBeforeRunRef.current.length ? filesBeforeRunRef.current : workspaceFiles;
+    await refreshWorkspaceFiles();
+    const after = mode === "demo" ? demo.listWorkspaceFiles() : (await api.workspaceFiles(settings, active?.directory, active?.id).catch(() => ({ files: [] }))).files;
+    setChatCreated(createdSince(before, after));
+  }
+
+  async function runHostCommand(command: string, target: "terminal" | "manual") {
+    const before = workspaceFiles;
+    filesBeforeRunRef.current = before;
+    setTerminalRunning(true);
+    if (target === "manual") {
+      manualStartedAtRef.current = Date.now();
+      setManualElapsedMs(0);
+      setManualCreated([]);
+      setManualOutput((current) => `${current}${current ? "\n" : ""}$ ${command}\n`);
+    } else {
+      setTerminalCreated([]);
+      setTerminalOutput((current) => `${current}${current ? "\n" : ""}$ ${command}\n`);
+    }
+    const abort = new AbortController();
+    terminalAbortRef.current = abort;
+    const append = (text: string) => {
+      if (target === "manual") setManualOutput((current) => current + text);
+      else setTerminalOutput((current) => current + text);
+    };
+    try {
+      const onChunk = (chunk: { type: string; data?: string; cwd?: string; id?: string; code?: number | null; message?: string; truncated?: boolean }) => {
+        if (chunk.type === "started" && chunk.id) terminalRunIdRef.current = chunk.id;
+        if (chunk.cwd) setTerminalCwd(chunk.cwd);
+        if (chunk.type === "stdout" || chunk.type === "stderr") append(chunk.data ?? "");
+        if (chunk.type === "error" && chunk.message) append(`${chunk.message}\n`);
+        if (chunk.type === "exit") {
+          const code = chunk.code ?? 0;
+          const elapsed = target === "manual" ? ` in ${formatElapsed(Date.now() - manualStartedAtRef.current)}` : "";
+          append(`${chunk.truncated ? "\n[output truncated]\n" : ""}[exit ${code}]${elapsed}\n`);
+        }
+      };
+      if (mode === "demo") await demo.runTerminal(command, onChunk);
+      else {
+        await api.runTerminal(
+          settings,
+          { terminalId, command, cwd: terminalCwd || active?.directory, directory: active?.directory },
+          onChunk,
+          abort.signal,
+        );
+      }
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === "AbortError")) {
+        append(`${err instanceof Error ? err.message : "Command failed."}\n`);
+      }
+    } finally {
+      terminalAbortRef.current = null;
+      setTerminalRunning(false);
+      if (target === "manual") setManualElapsedMs(Date.now() - manualStartedAtRef.current);
+      await refreshWorkspaceFiles();
+      const after = mode === "demo" ? demo.listWorkspaceFiles() : (await api.workspaceFiles(settings, active?.directory, active?.id).catch(() => ({ files: workspaceFiles }))).files;
+      const created = createdSince(before, after);
+      if (target === "manual") setManualCreated(created);
+      else setTerminalCreated(created);
+    }
+  }
+
+  async function stopTerminalCommand() {
+    terminalAbortRef.current?.abort();
+    if (mode === "demo") demo.cancelTerminal();
+    else await api.cancelTerminal(settings, terminalId, terminalRunIdRef.current).catch(() => undefined);
+    setTerminalRunning(false);
+  }
+
   async function retryMessage(message: ChatMessage) {
     const source =
       message.role === "user"
@@ -1041,13 +1263,23 @@ export default function App() {
           {thinkingSince ? "Thinking" : statusLabel}
         </span>
         <RamChip memory={health?.memory} onOpen={() => setSheet("settings")} />
-        <button className="ghost files-btn" onClick={() => setSheet("files")} aria-label="Open files">
+        <button
+          className="ghost files-btn"
+          onClick={() => {
+            setSheet("files");
+            void refreshWorkspaceFiles();
+          }}
+          aria-label="Open files"
+        >
           Files
         </button>
         <button className="icon-btn" onClick={() => setSheet("settings")} aria-label="Open settings">
           ⚙
         </button>
       </header>
+
+      {notice && view !== "chat" ? <div className="banner">{notice}</div> : null}
+      {error && view !== "chat" ? <div className="banner warn">{error}</div> : null}
 
       <div className="layout">
         <aside className="sidebar hide-mobile">
@@ -1085,6 +1317,43 @@ export default function App() {
             onResume={resumeAutomationJob}
             onDelete={deleteAutomationJob}
           />
+        ) : view === "terminal" ? (
+          <TerminalView
+            mode={mode}
+            cwd={terminalCwd || active?.directory || ""}
+            running={terminalRunning}
+            output={terminalOutput}
+            files={workspaceFiles}
+            createdFiles={terminalCreated}
+            onRun={(command) => runHostCommand(command, "terminal")}
+            onStop={() => void stopTerminalCommand()}
+            onClear={() => {
+              setTerminalOutput("");
+              setTerminalCreated([]);
+            }}
+            onCopy={(value) => void copyText(value)}
+            onPreview={(filePath) => void openPreview(filePath)}
+            onDownload={(filePath) => void downloadPath(filePath)}
+          />
+        ) : view === "manual" ? (
+          <ManualView
+            mode={mode}
+            cwd={terminalCwd || active?.directory || ""}
+            running={terminalRunning}
+            output={manualOutput}
+            elapsedMs={manualElapsedMs}
+            createdFiles={manualCreated}
+            onRun={(command) => runHostCommand(command, "manual")}
+            onStop={() => void stopTerminalCommand()}
+            onClear={() => {
+              setManualOutput("");
+              setManualCreated([]);
+              setManualElapsedMs(0);
+            }}
+            onCopy={(value) => void copyText(value)}
+            onPreview={(filePath) => void openPreview(filePath)}
+            onDownload={(filePath) => void downloadPath(filePath)}
+          />
         ) : (
         <section className="chat">
           {mode === "demo" ? (
@@ -1094,6 +1363,7 @@ export default function App() {
           ) : null}
           {slowFirstToken && thinkingSince ? <div className="banner warn">{WAITING_FOR_FIRST_TOKEN}</div> : null}
           {error ? <div className="banner warn">{error}</div> : null}
+          {notice ? <div className="banner">{notice}</div> : null}
           <div
             className="messages"
             ref={messagesRef}
@@ -1107,13 +1377,20 @@ export default function App() {
             {messages.length === 0 && !thinkingSince ? (
               <div className="empty">Ask a question, or tell the agent what to inspect, build, or fix.</div>
             ) : (
-              messages.map((message) => (
+              messages.map((message, index) => (
                 <MessageBubble
                   key={message.id}
                   message={message}
                   mediaUrl={(absPath) => api.mediaUrl(settings, absPath)}
-                  fileUrl={(absPath, download) => api.fileUrl(settings, absPath, download)}
+                  fileUrl={(absPath, download) => api.fileUrl(settings, absPath, download, active?.directory)}
                   uploadUrl={(uploadId) => (active?.id ? api.uploadUrl(settings, active.id, uploadId) : "")}
+                  directory={active?.directory}
+                  onDownload={(filePath) => void downloadPath(filePath)}
+                  onPreview={(filePath) => void openPreview(filePath)}
+                  createdFiles={
+                    message.role === "assistant" && index === messages.length - 1 ? chatCreated : []
+                  }
+                  workspaceFiles={workspaceFiles}
                   onCopy={copyText}
                   onRetry={() => void retryMessage(message)}
                   onEdit={() => editMessage(message)}
@@ -1290,6 +1567,12 @@ export default function App() {
         <button type="button" className={view === "chat" ? "active" : ""} onClick={() => setView("chat")}>
           Chat
         </button>
+        <button type="button" className={view === "terminal" ? "active" : ""} onClick={() => setView("terminal")}>
+          Terminal
+        </button>
+        <button type="button" className={view === "manual" ? "active" : ""} onClick={() => setView("manual")}>
+          Manual
+        </button>
         <button type="button" className={view === "skills" ? "active" : ""} onClick={() => setView("skills")}>
           Skills
         </button>
@@ -1396,8 +1679,11 @@ export default function App() {
             </div>
             <FilesDrawer
               messages={messages}
-              fileUrl={(absPath, download) => api.fileUrl(settings, absPath, download)}
+              files={workspaceFiles}
+              directory={active?.directory}
               mediaUrl={(absPath) => api.mediaUrl(settings, absPath)}
+              onDownload={(filePath) => void downloadPath(filePath)}
+              onPreview={(filePath) => void openPreview(filePath)}
               onOpenImage={setLightbox}
             />
           </div>
@@ -1408,6 +1694,10 @@ export default function App() {
         <div className="lightbox" onClick={() => setLightbox(null)}>
           <img src={lightbox} alt="Attachment preview" />
         </div>
+      ) : null}
+
+      {preview ? (
+        <FilePreview preview={preview} onClose={() => setPreview(null)} onDownload={(filePath) => void downloadPath(filePath)} />
       ) : null}
 
       {sheet === "new" ? (
@@ -1601,6 +1891,11 @@ function MessageBubble({
   mediaUrl,
   fileUrl,
   uploadUrl,
+  directory,
+  onDownload,
+  onPreview,
+  createdFiles,
+  workspaceFiles,
   onCopy,
   onRetry,
   onEdit,
@@ -1610,12 +1905,20 @@ function MessageBubble({
   mediaUrl: (absPath: string) => string;
   fileUrl: (absPath: string, download?: boolean) => string;
   uploadUrl: (uploadId: string) => string;
+  directory?: string;
+  onDownload: (filePath: string) => void;
+  onPreview: (filePath: string) => void;
+  createdFiles: WorkspaceFile[];
+  workspaceFiles: WorkspaceFile[];
   onCopy: (value: string) => void;
   onRetry: () => void;
   onEdit: () => void;
   onOpenImage: (src: string) => void;
 }) {
-  const assistantText = [message.text, ...(message.parts ?? []).map((part) => part.text ?? "")].join("\n");
+  const assistantText = [
+    message.text,
+    ...(message.parts ?? []).flatMap((part) => [part.text ?? "", part.tool?.summary ?? "", part.tool?.detail ?? ""]),
+  ].join("\n");
   const markdownLinked = new Set(
     [...assistantText.matchAll(/!\[[^\]]*]\(([^)\s]+)\)/g)]
       .map((match) => localPathFromSrc(match[1] ?? ""))
@@ -1623,7 +1926,7 @@ function MessageBubble({
   );
   const previewPaths =
     message.role === "assistant" ? extractLocalImagePaths(assistantText).filter((item) => !markdownLinked.has(item)) : [];
-  const artifacts = message.role === "assistant" ? extractArtifactPaths(assistantText) : [];
+  const artifacts = message.role === "assistant" ? collectMessageArtifacts(message, directory) : [];
   return (
     <article className={`bubble ${message.role}`}>
       {message.routed ? <RoutePill routed={message.routed} /> : null}
@@ -1634,6 +1937,7 @@ function MessageBubble({
             mediaUrl={mediaUrl}
             fileUrl={fileUrl}
             uploadUrl={uploadUrl}
+            onDownload={onDownload}
             onOpenImage={onOpenImage}
           />
           {message.text ? <div>{message.text}</div> : null}
@@ -1676,7 +1980,26 @@ function MessageBubble({
           {artifacts
             .filter((item) => !previewPaths.includes(item))
             .map((absPath) => (
-              <ArtifactCard key={absPath} path={absPath} href={fileUrl(absPath, true)} preview={fileUrl(absPath)} />
+              <FileCreatedCard
+                key={absPath}
+                name={absPath.split("/").at(-1) ?? absPath}
+                path={absPath}
+                size={workspaceFiles.find((file) => file.path === absPath)?.size}
+                onPreview={onPreview}
+                onDownload={onDownload}
+              />
+            ))}
+          {createdFiles
+            .filter((file) => !artifacts.includes(file.path) && !previewPaths.includes(file.path))
+            .map((file) => (
+              <FileCreatedCard
+                key={`created-${file.path}`}
+                name={file.name}
+                path={file.path}
+                size={file.size}
+                onPreview={onPreview}
+                onDownload={onDownload}
+              />
             ))}
         </>
       )}
@@ -1706,12 +2029,14 @@ function AttachmentList({
   mediaUrl,
   fileUrl,
   uploadUrl,
+  onDownload,
   onOpenImage,
 }: {
   attachments: ChatAttachment[];
   mediaUrl: (absPath: string) => string;
   fileUrl: (absPath: string, download?: boolean) => string;
   uploadUrl: (uploadId: string) => string;
+  onDownload: (filePath: string) => void;
   onOpenImage: (src: string) => void;
 }) {
   if (!attachments.length) return null;
@@ -1730,13 +2055,7 @@ function AttachmentList({
           );
         }
         return (
-          <a
-            key={`${item.name}-${index}`}
-            className="attach-chip"
-            href={item.path ? fileUrl(item.path, true) : src || undefined}
-            target="_blank"
-            rel="noreferrer"
-          >
+          <div key={`${item.name}-${index}`} className="attach-chip">
             <span className="attach-ext">{(item.kind ?? "file").toString().toUpperCase()}</span>
             <span>
               <strong>{item.name}</strong>
@@ -1744,76 +2063,96 @@ function AttachmentList({
                 {formatBytes(item.size)} {item.mime ? `· ${item.mime}` : ""}
               </em>
             </span>
-          </a>
+            {item.path ? (
+              <button type="button" className="ghost" onClick={() => onDownload(item.path!)}>
+                Download
+              </button>
+            ) : src ? (
+              <a href={src} target="_blank" rel="noreferrer">
+                Open
+              </a>
+            ) : null}
+          </div>
         );
       })}
     </div>
   );
 }
 
-function ArtifactCard({ path, href, preview }: { path: string; href: string; preview: string }) {
-  const name = path.split("/").at(-1) ?? path;
-  return (
-    <a className="artifact-card" href={href} target="_blank" rel="noreferrer">
-      <span className="attach-ext">{name.split(".").at(-1)?.toUpperCase()}</span>
-      <span>
-        <strong>{name}</strong>
-        <em>{path}</em>
-      </span>
-      <span className="muted">Download</span>
-      <span className="sr-only">{preview}</span>
-    </a>
-  );
-}
-
 function FilesDrawer({
   messages,
-  fileUrl,
+  files,
+  directory,
   mediaUrl,
+  onDownload,
+  onPreview,
   onOpenImage,
 }: {
   messages: ChatMessage[];
-  fileUrl: (absPath: string, download?: boolean) => string;
+  files: WorkspaceFile[];
+  directory?: string;
   mediaUrl: (absPath: string) => string;
+  onDownload: (filePath: string) => void;
+  onPreview: (filePath: string) => void;
   onOpenImage: (src: string) => void;
 }) {
-  const items = messages.flatMap((message) => [
-    ...(message.attachments ?? []).map((item) => ({
-      name: item.name,
-      path: item.path,
-      previewUrl: item.previewUrl,
-      kind: item.kind,
-    })),
-    ...extractArtifactPaths([message.text, ...(message.parts ?? []).map((part) => part.text ?? "")].join("\n")).map((item) => ({
-      name: item.split("/").at(-1) ?? item,
-      path: item,
-      previewUrl: undefined as string | undefined,
-      kind: /\.(png|jpe?g|webp|gif)$/i.test(item) ? "image" : "file",
-    })),
-  ]);
-  if (!items.length) return <p className="muted">No files in this session yet. Attach a PDF or photo, or wait for the agent to create one.</p>;
+  const seen = new Set<string>();
+  const items: Array<{
+    name: string;
+    path?: string;
+    previewUrl?: string;
+    kind?: string;
+  }> = [];
+  const push = (item: { name: string; path?: string; previewUrl?: string; kind?: string }) => {
+    const key = item.path || item.name;
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push(item);
+  };
+  for (const message of messages) {
+    for (const item of message.attachments ?? []) {
+      push({ name: item.name, path: item.path, previewUrl: item.previewUrl, kind: item.kind });
+    }
+    for (const item of collectMessageArtifacts(message, directory)) {
+      push({
+        name: item.split("/").at(-1) ?? item,
+        path: item,
+        kind: /\.(png|jpe?g|webp|gif)$/i.test(item) ? "image" : "file",
+      });
+    }
+  }
+  for (const file of files) {
+    push({ name: file.name, path: file.path, kind: file.kind });
+  }
+  if (!items.length) {
+    return <p className="muted">No files in this session yet. Attach a PDF or photo, create one in Terminal, or wait for the agent to write a file.</p>;
+  }
   return (
     <div className="files-list">
       {items.map((item, index) => {
         const image = item.kind === "image" || /\.(png|jpe?g|webp|gif)$/i.test(item.name);
-        const src = item.previewUrl || (item.path ? (image ? mediaUrl(item.path) : fileUrl(item.path)) : "");
+        const src = item.previewUrl || (item.path ? (image ? mediaUrl(item.path) : "") : "");
         return (
-          <div key={`${item.name}-${index}`} className="artifact-card">
+          <div key={`${item.path ?? item.name}-${index}`} className="artifact-card">
             {image && src ? (
-              <button type="button" className="attach-image" onClick={() => onOpenImage(src)}>
+              <button type="button" className="attach-image" onClick={() => (item.path ? onPreview(item.path) : onOpenImage(src))}>
                 <img src={src} alt={item.name} />
               </button>
             ) : (
               <span className="attach-ext">{item.name.split(".").at(-1)?.toUpperCase()}</span>
             )}
-            <span>
+            <button
+              type="button"
+              className="file-created-main"
+              onClick={() => (item.path ? onPreview(item.path) : undefined)}
+            >
               <strong>{item.name}</strong>
               <em>{item.path}</em>
-            </span>
+            </button>
             {item.path ? (
-              <a href={fileUrl(item.path, true)} target="_blank" rel="noreferrer">
+              <button type="button" className="ghost" onClick={() => onDownload(item.path!)}>
                 Download
-              </a>
+              </button>
             ) : null}
           </div>
         );

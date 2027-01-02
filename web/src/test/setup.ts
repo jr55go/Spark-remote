@@ -11,6 +11,13 @@ if (!navigator.clipboard) {
   });
 }
 
+if (!URL.createObjectURL) {
+  URL.createObjectURL = () => "blob:spark-download";
+}
+if (!URL.revokeObjectURL) {
+  URL.revokeObjectURL = () => undefined;
+}
+
 export class FakeEventSource {
   static instances: FakeEventSource[] = [];
   url: string;

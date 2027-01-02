@@ -23,4 +23,17 @@ describe("composer keyboard CSS", () => {
     expect(css).toMatch(/\.sr-file\s*\{[^}]*z-index:\s*-1/s);
     expect(css).not.toMatch(/\.sr-file\s*\{[^}]*pointer-events:\s*none/s);
   });
+
+  it("keeps the terminal command field at 16px so iOS does not zoom", () => {
+    expect(css).toMatch(/\.terminal-composer input\s*\{[^}]*font-size:\s*16px/s);
+  });
+
+  it("keeps the manual paste box at 16px so iOS does not zoom", () => {
+    expect(css).toMatch(/\.manual-composer textarea\s*\{[^}]*font-size:\s*16px/s);
+  });
+
+  it("keeps five primary tabs readable on a phone-width tab bar", () => {
+    expect(css).toMatch(/\.tabbar\s*\{[^}]*repeat\(5,/s);
+    expect(css).toMatch(/\.tabbar button\s*\{[^}]*font-size:\s*11px/s);
+  });
 });

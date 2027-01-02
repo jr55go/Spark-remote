@@ -220,4 +220,36 @@ export interface ModelSyncResult {
   models?: string[];
 }
 
-export type AppView = "chat" | "skills" | "automations";
+export type AppView = "chat" | "terminal" | "manual" | "skills" | "automations";
+
+export interface FilePreviewPayload {
+  name: string;
+  path: string;
+  size: number;
+  mime: string;
+  kind: "text" | "image" | "pdf" | "binary";
+  text?: string;
+  truncated?: boolean;
+}
+
+export interface WorkspaceFile {
+  name: string;
+  path: string;
+  size: number;
+  mtime: number;
+  kind: "image" | "file";
+}
+
+export interface TerminalState {
+  terminalId: string;
+  cwd: string;
+  running: boolean;
+  runId?: string;
+}
+
+export type TerminalChunk =
+  | { type: "started"; id: string; cwd: string }
+  | { type: "stdout"; data: string }
+  | { type: "stderr"; data: string }
+  | { type: "exit"; id: string; cwd: string; code: number | null; signal?: string | null; truncated?: boolean }
+  | { type: "error"; message: string };

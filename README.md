@@ -4,7 +4,7 @@ Self-hosted, mobile-first PWA for chatting with local LLMs through **OpenCode** 
 
 The repo has two runtime pieces:
 
-1. **PWA** (`web/`) — installable chat UI with sessions, voice input, streaming tool calls, a unified Agent workflow, approval cards, plus Skills and Automations tabs.
+1. **PWA** (`web/`) — installable chat UI with sessions, voice input, streaming tool calls, a unified Agent workflow, approval cards, a direct Terminal tab, plus Skills and Automations tabs.
 2. **Bridge** (`server/`) — Node.js server that serves the PWA and proxies to `opencode serve` on loopback.
 
 When OpenCode is not running, the UI falls back to **Demo Mode** so you can try streaming, tool calls, approvals, sample skills, and sample automations immediately.
@@ -138,7 +138,9 @@ The installed app uses the dark, one-handed layout: sessions, a unified Agent ch
 - **Sessions**: create a session against a folder on the Spark, then switch, search, rename, or delete sessions.
 - **Attachments**: tap **+** to add a photo, take a picture, or pick a PDF, CSV, Office, or code file. On desktop you can also drag files in or paste a screenshot. Images show inline; PDFs are text-extracted on the Spark, with local OCR when a scan has no text layer. **Auto** prefers an installed vision model such as `gemma4:31b` when you attach an image.
 - **Copy / Retry / Edit**: copy a full reply or a fenced code block, retry an assistant turn, or edit a user message and send it again.
-- **Files**: open the Files sheet to download PDFs, CSVs, images, and other artifacts the agent created.
+- **Files**: open the Files sheet to preview or download PDFs, CSVs, images, and other artifacts the agent created, plus files in the session workspace. Tap a file to preview text, images, or PDFs in the app. **Download** saves the file on desktop and uses the iPhone share sheet in the Home Screen PWA so you can pick Save to Files.
+- **Terminal**: run shell commands directly on the Spark without calling the AI agent. The working directory persists across commands, output streams back with the exit code, and **Stop** cancels a running command. Files created here show a **File created** card and can be previewed or downloaded.
+- **Manual**: paste a command or whole script, tap **Run**, and watch stdout, stderr, exit code, and elapsed time. Manual shares the Terminal working directory and the same host runner.
 - **Agent**: the default unified workflow. Simple questions are answered directly. Research, inspect, build, and fix requests get a short plan, then tool use, verification, and a plain-English summary.
 - **Steer**: while a session is Running, send another message to guide the active OpenCode turn. The run stays active, Thinking and the chosen model stay visible, and Auto routing keeps the already-loaded session model. **Stop** still aborts the run.
 - **Read-only**: optional toggle that maps to OpenCode plan mode when you want zero edits or shell writes.
@@ -163,7 +165,7 @@ npm run typecheck
 
 ## Architecture notes
 
-The bridge speaks **OpenCode 2** (`/api/info`, `/api/session`, `/api/session/:id/prompt`, `/api/event`, `/api/model`, `/api/skill`, `/api/experimental/automation`, permission replies). Uploaded files are stored under `~/.local/share/spark-remote/uploads/<session>/` and forwarded to OpenCode as native `files` attachments plus local paths. Optional host tools for PDF/OCR: `pdftotext`, `pdftoppm` (`poppler-utils`), and `tesseract`. It does not use the OpenCode 1 SDK. Events from `GET /api/event` are normalized and rebroadcast to the PWA over `/api/events`. Skill discovery also scans `~/.config/opencode/skills`, `~/.claude/skills`, `~/.agents/skills`, and the active project's `.opencode/skills`, `.claude/skills`, and `.agents/skills`.
+The bridge speaks **OpenCode 2** (`/api/info`, `/api/session`, `/api/session/:id/prompt`, `/api/event`, `/api/model`, `/api/skill`, `/api/experimental/automation`, permission replies). Uploaded files are stored under `~/.local/share/spark-remote/uploads/<session>/` and forwarded to OpenCode as native `files` attachments plus local paths. Direct Terminal commands use `/api/terminal/exec` on the bridge host and stay inside the workspace root or `/tmp/opencode`. Created files are listed by `/api/workspace/files` and downloaded through `/api/files` with path checks and `Content-Disposition: attachment`. Optional host tools for PDF/OCR: `pdftotext`, `pdftoppm` (`poppler-utils`), and `tesseract`. It does not use the OpenCode 1 SDK. Events from `GET /api/event` are normalized and rebroadcast to the PWA over `/api/events`. Skill discovery also scans `~/.config/opencode/skills`, `~/.claude/skills`, `~/.agents/skills`, and the active project's `.opencode/skills`, `.claude/skills`, and `.agents/skills`.
 
 Default ports:
 
